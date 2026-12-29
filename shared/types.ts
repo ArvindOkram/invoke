@@ -84,6 +84,10 @@ export interface Kit {
   packIds: string[];
   /** Connectors worth adding for this kind of work, shown as suggestions. */
   suggestedConnectors?: string[];
+  /** Agents that review a plan before the user sees it. */
+  planReviewerIds?: string[];
+  /** Model the reviewers run on; defaults to the most capable one. */
+  reviewModel?: string;
   builtin?: boolean;
 }
 
@@ -158,6 +162,8 @@ export interface ChatItem {
   stats?: TurnStats;
   /** On user items: Invoke saved the files this turn changed, so they can be rewound. */
   checkpoint?: boolean;
+  /** The reply to a "/" command Invoke answered itself; shown as a note, not sent to the model. */
+  commandOutput?: boolean;
   /** For context items: where it came from. */
   sourceSessionId?: string;
   ts: number;
@@ -170,6 +176,28 @@ export interface Approval {
   reason: string;
   input: unknown;
   createdAt: number;
+  /** On plan approvals: where the plan was saved, relative to the session folder. */
+  planPath?: string;
+  reviews?: PlanReview[];
+  /** The reviews are of the first draft; Claude revised the plan after them. */
+  planRevised?: boolean;
+}
+
+/** A "/name" the composer offers: a command file from the folder or the user's home, or one of the session's skills. */
+export interface SlashCommand {
+  name: string;
+  description: string;
+  /** What to type after the name, from the file's argument-hint. */
+  hint?: string;
+  /** builtin: answered by Invoke. sdk: comes with the model's runtime, including prompts from connectors. */
+  source: 'builtin' | 'sdk' | 'project' | 'user' | 'skill';
+}
+
+/** One reviewer's verdict on a plan. */
+export interface PlanReview {
+  reviewer: string;
+  verdict: 'pass' | 'concerns' | 'error';
+  notes: string;
 }
 
 export interface TokenUsage {
@@ -203,6 +231,12 @@ export interface Session {
   agentIds?: string[];
   hookIds?: string[];
   linkedSessionIds: string[];
+  planReviewerIds?: string[];
+  reviewModel?: string;
+  /** "/" commands the runtime reported at the start of the last turn. */
+  sdkCommands?: string[];
+  /** The plan being worked on: where it is saved and what the reviewers said. Cleared when the user approves it. */
+  planCycle?: { path: string; reviews?: PlanReview[]; revised?: boolean };
   status: SessionStatus;
   currentStep?: string;
   todos: Todo[];
@@ -253,4 +287,6 @@ export type ServerEvent =
   | { type: 'item'; sessionId: string; item: ChatItem }
   | { type: 'docs_changed'; sessionId: string; path: string };
 
+/** Reviewers default to the most capable model. */
+export const REVIEW_MODEL = 'claude-opus-5-5';
 export const MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'];

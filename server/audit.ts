@@ -9,7 +9,7 @@ export interface AuditEntry {
   ts: number;
   sessionId: string;
   session: string;
-  event: 'session_created' | 'session_deleted' | 'message' | 'tool_allowed' | 'tool_blocked' | 'tool_asked' | 'approval' | 'tool_done' | 'turn_end' | 'rewind' | 'budget_stop' | 'hook';
+  event: 'session_created' | 'session_deleted' | 'message' | 'tool_allowed' | 'tool_blocked' | 'tool_asked' | 'approval' | 'tool_done' | 'turn_end' | 'rewind' | 'budget_stop' | 'hook' | 'plan_review';
   tool?: string;
   summary?: string;
   decision?: string;

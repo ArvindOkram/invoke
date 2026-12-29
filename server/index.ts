@@ -89,6 +89,7 @@ app.get('/api/skills/scan', wrap(req => {
   return { dir, skills: scanSkills(dir) };
 }));
 app.get('/api/audit', wrap(req => readAudit(req.query.session ? String(req.query.session) : undefined, Math.min(Number(req.query.limit) || 300, 2000))));
+app.get('/api/sessions/:id/commands', wrap(req => mgr.commands(p(req, 'id'))));
 app.get('/api/sessions/:id/docs', wrap(req => listDocs(mgr.get(p(req, 'id')).folder)));
 app.get('/api/sessions/:id/doc', wrap(req => ({ path: String(req.query.path), content: readDoc(mgr.get(p(req, 'id')).folder, String(req.query.path)) })));
 

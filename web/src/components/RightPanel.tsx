@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { GuardRule, Session, Workspace } from '../../../shared/types';
 import { api, money } from '../api';
 import { Icon, IconButton, Markdown, relTime, useLocalState, useToastError, type IconName } from './ui';
-import { GuardEditor } from './GuardEditor';
+import { describeGuard, GuardEditor } from './GuardEditor';
 import { PickSession } from './Chat';
 import { StatusDot } from './Sidebar';
 
@@ -12,7 +12,7 @@ export function RightPanel(props: {
   session: Session; sessions: Session[]; workspace: Workspace;
   tab: PanelTab; onTab: (t: PanelTab) => void;
   openDoc?: string; onOpenDoc: (p?: string) => void;
-  docsTick?: { path: string; n: number }; onClose: () => void;
+  docsTick?: { path: string; n: number }; onClose: () => void; onAdd: (kind: 'packs' | 'connectors') => void;
 }) {
   const TABS: { id: PanelTab; label: string; icon: IconName }[] = [
     { id: 'setup', label: 'Setup', icon: 'settings' }, { id: 'docs', label: 'Docs', icon: 'file' }, { id: 'activity', label: 'Activity', icon: 'activity' },
@@ -27,7 +27,7 @@ export function RightPanel(props: {
         ))}
         <IconButton icon="x" label="Close panel" onClick={props.onClose} className="right" />
       </div>
-      {props.tab === 'setup' && <Setup key={props.session.id} session={props.session} sessions={props.sessions} workspace={props.workspace} />}
+      {props.tab === 'setup' && <Setup key={props.session.id} session={props.session} sessions={props.sessions} workspace={props.workspace} onAdd={props.onAdd} />}
       {props.tab === 'docs' && <Docs key={props.session.id} session={props.session} sessions={props.sessions} open={props.openDoc} onOpen={props.onOpenDoc} tick={props.docsTick} />}
       {props.tab === 'activity' && <Activity key={props.session.id} session={props.session} />}
     </aside>
@@ -50,7 +50,7 @@ function Section({ title, children, right, id }: { title: string; children: Reac
   );
 }
 
-function Setup({ session: s, sessions, workspace: ws }: { session: Session; sessions: Session[]; workspace: Workspace }) {
+function Setup({ session: s, sessions, workspace: ws, onAdd }: { session: Session; sessions: Session[]; workspace: Workspace; onAdd: (kind: 'packs' | 'connectors') => void }) {
   const fail = useToastError();
   const [instructions, setInstructions] = useState(s.instructions);
   const [guards, setGuards] = useState<GuardRule[]>(s.guards);
@@ -96,8 +96,8 @@ function Setup({ session: s, sessions, workspace: ws }: { session: Session; sess
       <Toggles title="Hooks" hint="Commands run in this folder at set moments. Edit them in Settings → Hooks."
         all={ws.hooks} on={s.hookIds ?? []} kitIds={kit?.hookIds} onChange={hookIds => patch({ hookIds })} />
 
-      <Section title="Knowledge">
-        {ws.packs.length === 0 ? <p className="muted small">No knowledge yet. Add it in Settings → Knowledge.</p> : ws.packs.map(p => (
+      <Section title="Knowledge" right={<IconButton icon="plus" size={14} label="Add knowledge" onClick={() => onAdd('packs')} />}>
+        {ws.packs.length === 0 ? <p className="muted small">No knowledge yet. Add some with the + button.</p> : ws.packs.map(p => (
           <label key={p.id} className="check">
             <input type="checkbox" checked={s.packIds.includes(p.id)}
               onChange={e => patch({ packIds: e.target.checked ? [...s.packIds, p.id] : s.packIds.filter(x => x !== p.id) })} />
@@ -106,8 +106,8 @@ function Setup({ session: s, sessions, workspace: ws }: { session: Session; sess
         ))}
       </Section>
 
-      <Section title="Connectors">
-        {ws.connectors.length === 0 ? <p className="muted small">No MCP servers yet. Add them in workspace settings.</p> : ws.connectors.map(c => (
+      <Section title="Connectors" right={<IconButton icon="plus" size={14} label="Add connector" onClick={() => onAdd('connectors')} />}>
+        {ws.connectors.length === 0 ? <p className="muted small">No MCP servers yet. Add one with the + button.</p> : ws.connectors.map(c => (
           <label key={c.id} className="check">
             <input type="checkbox" checked={s.connectorIds.includes(c.id)}
               onChange={e => patch({ connectorIds: e.target.checked ? [...s.connectorIds, c.id] : s.connectorIds.filter(x => x !== c.id) })} />
@@ -121,7 +121,7 @@ function Setup({ session: s, sessions, workspace: ws }: { session: Session; sess
         <GuardEditor value={guards} onChange={setGuards} />
         <details className="small">
           <summary>Workspace guards ({ws.guards.length}) always apply</summary>
-          <ul className="plain">{ws.guards.map(g => <li key={g.id}><span className={`act-tag act-${g.action}`}>{g.action}</span> {g.label || g.pattern}</li>)}</ul>
+          <ul className="plain grules-ro">{ws.guards.map(g => <li key={g.id}><span className={`gpill gpill-${g.action}`}>{g.action === 'ask' ? 'Ask me' : g.action === 'block' ? 'Block' : 'Allow'}</span>{describeGuard(g)}</li>)}</ul>
         </details>
         {s.sessionAllow.length > 0 && <p className="muted small">Allowed for this session: {s.sessionAllow.join(', ')}</p>}
       </Section>
@@ -233,7 +233,7 @@ function Activity({ session: s }: { session: Session }) {
   useEffect(() => {
     api<AuditEntry[]>('GET', `/api/audit?session=${s.id}&limit=500`).then(setEntries).catch(e => setErr(String(e.message)));
   }, [s.id, s.updatedAt]);
-  const shown = filter === 'all' ? entries : entries.filter(e => ['tool_blocked', 'tool_asked', 'approval', 'rewind', 'budget_stop', 'message', 'turn_end'].includes(e.event));
+  const shown = filter === 'all' ? entries : entries.filter(e => ['tool_blocked', 'tool_asked', 'approval', 'rewind', 'budget_stop', 'plan_review', 'message', 'turn_end'].includes(e.event));
   return (
     <div className="panel-body">
       <div>

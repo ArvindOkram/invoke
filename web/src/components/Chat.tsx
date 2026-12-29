@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ChatItem, Effort, PermissionMode, Session, Workspace } from '../../../shared/types';
+import type { ChatItem, Effort, PermissionMode, Session, SlashCommand, Workspace } from '../../../shared/types';
 import { api, compactNumber, money, sessionLink, shortModel, tokenBreakdown, tokens } from '../api';
 import { Icon, IconButton, Markdown, Menu, Modal, MOD, chooseDialog, confirmDialog, toast, useToastError, type IconName } from './ui';
 import { StatusDot } from './Sidebar';
@@ -37,6 +37,15 @@ export function Chat(props: {
   const [atBottom, setAtBottom] = useState(true);
   const [editingName, setEditingName] = useState(false);
   const [slashI, setSlashI] = useState(0);
+  const [commands, setCommands] = useState<SlashCommand[]>([]);
+  // Command files can change on disk, so reload them each time the user starts typing a command.
+  const typingSlash = text.startsWith('/');
+  useEffect(() => {
+    if (!typingSlash) return;
+    let live = true;
+    api<SlashCommand[]>('GET', `/api/sessions/${s.id}/commands`).then(c => { if (live) setCommands(c); }, () => { /* keep the last list */ });
+    return () => { live = false; };
+  }, [s.id, typingSlash]);
   const fileInput = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -132,7 +141,8 @@ export function Chat(props: {
 
   const ctx = s.context;
   const ctxPct = ctx ? Math.min(100, Math.round((ctx.used / ctx.max) * 100)) : 0;
-  const slash = text.startsWith('/') && !text.includes('\n') ? SLASH.filter(c => c.cmd.startsWith(text.split(' ')[0]) && text.length <= c.cmd.length) : [];
+  const allSlash = [...SLASH, ...commands.map(c => ({ cmd: `/${c.name} `, desc: [c.hint, c.description || (c.source === 'skill' ? 'Skill' : 'Command file')].filter(Boolean).join(' · ') }))];
+  const slash = typingSlash && !text.includes('\n') ? allSlash.filter(c => c.cmd.startsWith(text.split(' ')[0]) && text.length <= c.cmd.length) : [];
   const canSend = !sending && uploading === 0 && (!!text.trim() || attachments.length > 0);
   const starters = STARTERS[kit?.id ?? ''] ?? DEFAULT_STARTERS;
   const groups = groupItems(s.messages);
@@ -422,6 +432,7 @@ function Item({ item, onHandoff, onRewind, onCompare, sourceName }: {
       </span></div>
     );
   }
+  if (item.commandOutput) return <div className="msg cmd-out"><Markdown text={item.text} /></div>;
   if (item.role === 'system') return <div className="msg system"><span>{item.text}</span></div>;
   if (item.role === 'context') {
     return (
@@ -462,8 +473,20 @@ function ApprovalCard({ sessionId, a }: { sessionId: string; a: Session['approva
     return (
       <div className="approval">
         <div className="approval-title"><Icon name="list" />Plan ready for your approval</div>
+        {a.reviews && a.reviews.length > 0 && (
+          <div className="reviews">
+            <span className="muted small">{a.planRevised ? 'First draft reviewed by' : 'Reviewed by'}</span>
+            {a.reviews.map(v => (
+              <details key={v.reviewer} className={`review review-${v.verdict}`}>
+                <summary><Icon name={v.verdict === 'pass' ? 'check' : 'alert'} size={12} />{v.reviewer}</summary>
+                <div className="review-notes"><Markdown text={v.notes || '(no notes)'} /></div>
+              </details>
+            ))}
+          </div>
+        )}
+        {a.planRevised && <div className="approval-note">Reviewers raised concerns on the first draft and Claude revised the plan below. The revision was not reviewed again; open a chip to check its points.</div>}
         <div className="plan"><Markdown text={plan || '(no plan text)'} /></div>
-        <div className="approval-note">Approving ends plan mode, so the session can change files (guards still apply).</div>
+        <div className="approval-note">{a.planPath && <>Saved to <code>{a.planPath}</code>. </>}Approving ends plan mode, so the session can change files (guards still apply).</div>
         {showInput && <input autoFocus placeholder="What should change in the plan?" value={note} onChange={e => setNote(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void decide('deny'); }} />}
         <div className="approval-actions">
           <button className="primary" onClick={() => decide('approve')}><Icon name="check" size={14} />Approve plan</button>

@@ -4,7 +4,7 @@ import { Logo, Sidebar } from './components/Sidebar';
 import { Chat } from './components/Chat';
 import { RightPanel, type PanelTab } from './components/RightPanel';
 import { NewSessionDialog } from './components/NewSessionDialog';
-import { SettingsDialog } from './components/SettingsDialog';
+import { SettingsDialog, type SettingsAdd } from './components/SettingsDialog';
 import { Palette, Shortcuts, type Command } from './components/Palette';
 import { AskHost, Icon, MOD, Toaster, toast, useLocalState } from './components/ui';
 import type { SessionStatus } from '../../shared/types';
@@ -19,9 +19,12 @@ export function App() {
   const [selected, setSelected] = useState<string | undefined>(fromHash());
   const [showNew, setShowNew] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsAdd, setSettingsAdd] = useState<SettingsAdd | undefined>();
   const [showPalette, setShowPalette] = useState(false);
   const [showKeys, setShowKeys] = useState(false);
   const [panelOpen, setPanelOpen] = useLocalState('invoke.panelOpen', true);
+  // On a narrow window the panel is a drawer over the chat, so it starts closed.
+  useEffect(() => { if (window.matchMedia('(max-width: 1100px)').matches) setPanelOpen(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [sidebarOpen, setSidebarOpen] = useLocalState('invoke.sidebarOpen', true);
   const [panelWidth, setPanelWidth] = useLocalState('invoke.panelWidth', 360);
   const [sidebarWidth, setSidebarWidth] = useLocalState('invoke.sidebarWidth', 272);
@@ -210,6 +213,7 @@ export function App() {
             onOpenDoc={setOpenDoc}
             docsTick={state.docsTick[current!.id]}
             onClose={() => setPanelOpen(false)}
+            onAdd={kind => { setSettingsAdd(kind); setShowSettings(true); }}
           />
         </>
       )}
@@ -222,7 +226,7 @@ export function App() {
         />
       )}
       {showSettings && state.workspace && (
-        <SettingsDialog workspace={state.workspace} models={state.models} onClose={() => setShowSettings(false)} />
+        <SettingsDialog workspace={state.workspace} models={state.models} add={settingsAdd} onClose={() => { setShowSettings(false); setSettingsAdd(undefined); }} />
       )}
       {showPalette && <Palette sessions={active} commands={commands} onSelect={setSelected} onClose={() => setShowPalette(false)} />}
       {showKeys && <Shortcuts onClose={() => setShowKeys(false)} />}

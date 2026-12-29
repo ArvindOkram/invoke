@@ -3,7 +3,18 @@ import type { AgentDef, GuardRule, HookDef, Kit, SkillDef, Workspace } from '../
 // Built-in skills, agents, hooks and kits. Ids are stable so later versions can add items
 // without touching ones the user edited.
 
-const skill = (name: string, description: string, body: string): SkillDef => ({ id: `sk-${name}`, name, description, body: body.trim(), builtin: true });
+/** One instruction per paragraph, so the text reads well as Markdown and in the editor; list items stay together. */
+function spaced(text: string) {
+  const isList = (l: string) => /^\s*(\d+\.|[-*])\s/.test(l);
+  const lines = text.trim().split('\n').filter(l => l.trim());
+  return lines.map((l, i) => (i === 0 ? '' : isList(l) && isList(lines[i - 1]) ? '\n' : '\n\n') + l).join('');
+}
+
+/** Earlier wording of built-in text, by id. An item still holding it was never edited, so it can take the new wording. */
+const LEGACY_TEXT = new Map<string, string>();
+const legacy = (id: string, old: string) => { LEGACY_TEXT.set(id, old); return id; };
+
+const skill = (name: string, description: string, body: string): SkillDef => ({ id: legacy(`sk-${name}`, body.trim()), name, description, body: spaced(body), builtin: true });
 
 export const BUILTIN_SKILLS: SkillDef[] = [
   // ---- Coding ----
@@ -121,9 +132,13 @@ For each step: what the user wants, what they see, friction or drop-off risk, an
 ];
 
 const agent = (name: string, description: string, prompt: string, extra: Partial<AgentDef> = {}): AgentDef =>
-  ({ id: `ag-${name}`, name, description, prompt: prompt.trim(), builtin: true, ...extra });
+  ({ id: legacy(`ag-${name}`, prompt.trim()), name, description, prompt: spaced(prompt), builtin: true, ...extra });
 
 const READ_TOOLS = ['Read', 'Glob', 'Grep'];
+const PLAN_REVIEW_FORMAT = `
+Raise only concerns that matter; skip style nits. Do not edit files.
+Reply with up to 6 bullets, each naming the plan step or file, the problem and the change to make. End with exactly one line: "VERDICT: PASS" or "VERDICT: CONCERNS".`;
+const CODING_PLAN_REVIEWERS = ['ag-plan-architect', 'ag-plan-security', 'ag-plan-tests'];
 
 export const BUILTIN_AGENTS: AgentDef[] = [
   agent('code-reviewer', 'Reviews code changes for bugs, risks and readability. Use after writing or changing code, before committing.', `
@@ -136,6 +151,16 @@ You find root causes. Reproduce the problem, read the full error, test one hypot
   agent('security-reviewer', 'Checks code for security problems. Use for auth, input handling, secrets, dependencies or anything internet-facing.', `
 You are an application security reviewer. Look for injection, auth and access-control flaws, secrets in code, unsafe deserialisation, SSRF, path traversal, weak crypto, and risky dependencies.
 Report each finding with severity, file:line, how it could be exploited, and the fix. Do not edit files.`, { tools: [...READ_TOOLS, 'Bash'] }),
+
+  agent('plan-architect', 'Reviews an implementation plan for design. Used on plans before the user approves them.', `
+You are a senior software architect reviewing an implementation plan before any code is written. Read the code the plan touches first, so every point is grounded in this repo.
+Check: the right layer and files are changed, it fits the patterns already in the repo, API and data design, error handling, and over-engineering or scope creep.${PLAN_REVIEW_FORMAT}`, { tools: READ_TOOLS }),
+  agent('plan-security', 'Reviews an implementation plan for security risks. Used on plans before the user approves them.', `
+You are an application security reviewer looking at an implementation plan before any code is written. Read the code the plan touches first.
+Check: new inputs and how they are validated, auth and access checks, secrets, personal data in logs, external calls, and injection or path traversal risks.${PLAN_REVIEW_FORMAT}`, { tools: READ_TOOLS }),
+  agent('plan-tests', 'Reviews the test strategy of an implementation plan. Used on plans before the user approves them.', `
+You review the test strategy of an implementation plan before any code is written. Find the project's test framework and existing tests first.
+Check: every behaviour change has a test, edge cases and failure paths are listed, and existing tests that could break are named.${PLAN_REVIEW_FORMAT}`, { tools: READ_TOOLS }),
 
   agent('copy-editor', 'Edits marketing and written copy for clarity, grammar and tone. Use before publishing any copy.', `
 You are a sharp copy editor. Tighten wording, fix grammar, keep the brand voice, cut jargon, and make every sentence earn its place. Return the edited copy, then a short list of the main changes.`),
@@ -159,12 +184,44 @@ You audit for WCAG 2.2 AA and list each issue with location, criterion, impact a
 ];
 
 // Hooks get the event JSON on stdin and INVOKE_EVENT, INVOKE_TOOL, INVOKE_FILE, INVOKE_FOLDER in the environment.
-const SECRET_CHECK = `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const i=JSON.parse(d||'{}').tool_input||{};const t=[i.content,i.new_string,...(i.edits||[]).map(e=>e.new_string)].filter(Boolean).join('\\n');const m=t.match(/(sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|xox[bp]-[A-Za-z0-9-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/);if(m){console.error('This edit contains what looks like a secret ('+m[0].slice(0,8)+'…). Use an environment variable instead.');process.exit(2)}})"`;
+const OLD_SECRET_CHECK = `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const i=JSON.parse(d||'{}').tool_input||{};const t=[i.content,i.new_string,...(i.edits||[]).map(e=>e.new_string)].filter(Boolean).join('\\n');const m=t.match(/(sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|xox[bp]-[A-Za-z0-9-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/);if(m){console.error('This edit contains what looks like a secret ('+m[0].slice(0,8)+'…). Use an environment variable instead.');process.exit(2)}})"`;
+
+const SECRET_CHECK = [
+  '# Stops an edit that contains something that looks like a key or token.',
+  'node -e "',
+  "let d = '';",
+  "process.stdin.on('data', c => d += c).on('end', () => {",
+  "  const i = JSON.parse(d || '{}').tool_input || {};",
+  "  const text = [i.content, i.new_string, ...(i.edits || []).map(e => e.new_string)].filter(Boolean).join('\\n');",
+  '  const m = text.match(/(sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|xox[bp]-[A-Za-z0-9-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/);',
+  '  if (m) {',
+  "    console.error('This edit contains what looks like a secret (' + m[0].slice(0, 8) + '…). Use an environment variable instead.');",
+  '    process.exit(2);',
+  '  }',
+  '});',
+  '"',
+].join('\n');
+const FORMAT_FILE = [
+  '# Formats the file Claude just edited, when the project has Prettier installed.',
+  'if [ -n "$INVOKE_FILE" ] && [ -x node_modules/.bin/prettier ]; then',
+  '  node_modules/.bin/prettier --write --log-level warn "$INVOKE_FILE"',
+  'fi',
+].join('\n');
+const RUN_TESTS = [
+  '# Runs the project tests and gives Claude the last 40 lines if they fail.',
+  'if [ -f package.json ]; then',
+  '  npm test --silent 2>&1 | tail -40',
+  '  exit ${PIPESTATUS[0]}',
+  'fi',
+].join('\n');
+legacy('hk-no-secrets', OLD_SECRET_CHECK);
+legacy('hk-format', 'if [ -n "$INVOKE_FILE" ] && [ -x node_modules/.bin/prettier ]; then node_modules/.bin/prettier --write --log-level warn "$INVOKE_FILE"; fi');
+legacy('hk-tests', 'if [ -f package.json ]; then npm test --silent 2>&1 | tail -40; exit ${PIPESTATUS[0]}; fi');
 
 export const BUILTIN_HOOKS: HookDef[] = [
   { id: 'hk-no-secrets', name: 'Block secrets in edits', event: 'PreToolUse', matcher: 'Write,Edit,MultiEdit', command: SECRET_CHECK, onFail: 'block', timeoutSec: 10, builtin: true },
-  { id: 'hk-format', name: 'Format edited file (Prettier, if installed)', event: 'PostToolUse', matcher: 'Write,Edit,MultiEdit', command: 'if [ -n "$INVOKE_FILE" ] && [ -x node_modules/.bin/prettier ]; then node_modules/.bin/prettier --write --log-level warn "$INVOKE_FILE"; fi', onFail: 'ignore', timeoutSec: 30, builtin: true },
-  { id: 'hk-tests', name: 'Run tests when Claude finishes (npm test)', event: 'Stop', command: 'if [ -f package.json ]; then npm test --silent 2>&1 | tail -40; exit ${PIPESTATUS[0]}; fi', onFail: 'feedback', timeoutSec: 300, builtin: true },
+  { id: 'hk-format', name: 'Format edited file (Prettier, if installed)', event: 'PostToolUse', matcher: 'Write,Edit,MultiEdit', command: FORMAT_FILE, onFail: 'ignore', timeoutSec: 30, builtin: true },
+  { id: 'hk-tests', name: 'Run tests when Claude finishes (npm test)', event: 'Stop', command: RUN_TESTS, onFail: 'feedback', timeoutSec: 300, builtin: true },
   { id: 'hk-date', name: "Tell Claude today's date", event: 'UserPromptSubmit', command: 'echo "Today is $(date +%A\\ %d\\ %B\\ %Y)."', onFail: 'ignore', timeoutSec: 5, builtin: true },
 ];
 
@@ -183,6 +240,7 @@ export const BUILTIN_KITS: Kit[] = [
     agentIds: ['ag-code-reviewer', 'ag-test-writer', 'ag-debugger', 'ag-security-reviewer'],
     hookIds: ['hk-no-secrets', 'hk-format'],
     connectorIds: [], packIds: [], suggestedConnectors: ['GitHub', 'Linear or Jira', 'Sentry'],
+    permissionMode: 'plan', planReviewerIds: CODING_PLAN_REVIEWERS,
   },
   {
     id: 'marketing', name: 'Marketing', description: 'Campaigns, social, email, landing pages and ads', builtin: true,
@@ -243,6 +301,13 @@ export function upgradeWorkspace(ws: Workspace): Workspace {
   ws.agents = addMissing(ws.agents, BUILTIN_AGENTS);
   ws.hooks = addMissing(ws.hooks, BUILTIN_HOOKS);
   ws.kits = addMissing(ws.kits, BUILTIN_KITS);
+  // Built-in text the user never edited takes the current wording and layout.
+  for (const b of BUILTIN_SKILLS) { const k = ws.skills.find(x => x.id === b.id); if (k && k.body === LEGACY_TEXT.get(b.id)) k.body = b.body; }
+  for (const b of BUILTIN_AGENTS) { const a = ws.agents.find(x => x.id === b.id); if (a && a.prompt === LEGACY_TEXT.get(b.id)) a.prompt = b.prompt; }
+  for (const b of BUILTIN_HOOKS) { const h = ws.hooks.find(x => x.id === b.id); if (h && h.command === LEGACY_TEXT.get(b.id)) h.command = b.command; }
+  // Kits saved before plan review existed get it once; a kit edited after that keeps the user's choice.
+  const coding = ws.kits.find(k => k.id === 'coding');
+  if (coding && coding.planReviewerIds === undefined) { coding.planReviewerIds = CODING_PLAN_REVIEWERS; coding.permissionMode = 'plan'; }
   if (firstKits) {
     for (const t of ws.templates ?? []) {
       if (OLD_TEMPLATE_IDS.has(t.id) || ws.kits.some(k => k.id === t.id)) continue;
