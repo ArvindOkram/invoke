@@ -10,7 +10,8 @@ export const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'
 const INVOKE_ACTIONS = new Set(['mcp__invoke__create_session', 'mcp__invoke__send_to_session']);
 const RANK: Record<GuardAction, number> = { allow: 0, ask: 1, block: 2 };
 
-export interface Decision { action: GuardAction; reason: string }
+/** `specific`: an ask raised by a command or path rule or the folder boundary, which "Allow for session" does not answer. */
+export interface Decision { action: GuardAction; reason: string; specific?: boolean }
 
 function globToRegex(glob: string, pathMode: boolean): RegExp {
   let re = '';
@@ -72,10 +73,15 @@ export function evaluate(toolName: string, input: unknown, session: Session, ws:
   if (toolName.startsWith('mcp__invoke__')) return { action: 'allow', reason: 'Invoke built-in tool' };
 
   let best: Decision | undefined;
-  const consider = (d: Decision) => { if (!best || RANK[d.action] > RANK[best.action]) best = d; };
+  // Whether an "ask" came from something more specific than "ask before this tool" (a command, a path, the folder boundary).
+  let specificAsk = false;
+  const consider = (d: Decision, specific = true) => {
+    if (d.action === 'ask' && specific) specificAsk = true;
+    if (!best || RANK[d.action] > RANK[best.action]) best = d;
+  };
 
-  for (const r of ws.guards) if (ruleMatches(r, toolName, input, session.folder)) consider({ action: r.action, reason: `Workspace rule: ${r.label || r.pattern}` });
-  for (const r of session.guards) if (ruleMatches(r, toolName, input, session.folder)) consider({ action: r.action, reason: `Session rule: ${r.label || r.pattern}` });
+  for (const r of ws.guards) if (ruleMatches(r, toolName, input, session.folder)) consider({ action: r.action, reason: `Workspace rule: ${r.label || r.pattern}` }, r.kind !== 'tool');
+  for (const r of session.guards) if (ruleMatches(r, toolName, input, session.folder)) consider({ action: r.action, reason: `Session rule: ${r.label || r.pattern}` }, r.kind !== 'tool');
 
   // Working-folder confinement for file tools.
   for (const p of filePathsOf(input)) {
@@ -91,10 +97,12 @@ export function evaluate(toolName: string, input: unknown, session: Session, ws:
       ? { action: 'allow', reason: 'Default: allowed inside the working folder' }
       : { action: 'ask', reason: 'Default: ask before this tool runs' };
   }
-  if (best.action === 'ask' && session.sessionAllow.includes(toolName)) {
+  // "Allow for session" answers the general "ask before this tool" question; specific rules (a command, a path) still ask.
+  const decided: Decision = best;
+  if (decided.action === 'ask' && !specificAsk && session.sessionAllow.includes(toolName)) {
     return { action: 'allow', reason: 'You allowed this tool for the session' };
   }
-  return best;
+  return decided.action === 'ask' && specificAsk ? { ...decided, specific: true } : decided;
 }
 
 /** One-line, plain-language description of a tool call. */

@@ -6,7 +6,7 @@
     "dev": "concurrently -k -n server,web \"tsx watch server/index.ts\" \"vite\"",
     "dev:mock": "INVOKE_MOCK=1 npm run dev",
     "build": "vite build",
-    "start": "npm run build && tsx server/index.ts",
+    "start": "npm run build && INVOKE_OPEN=1 tsx server/index.ts",
     "start:mock": "npm run build && INVOKE_MOCK=1 tsx server/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test 'server/**/*.test.ts'",
@@ -38,5 +38,8 @@
   "type": "module",
   "engines": {
     "node": ">=20"
+  },
+  "bin": {
+    "invoke": "bin/invoke.mjs"
   }
 }

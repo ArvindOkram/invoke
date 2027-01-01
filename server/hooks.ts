@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { HookDef, HookEvent } from '../shared/types.js';
+import { withoutCredentials } from './secrets.js';
 
 export interface HookRun { hook: HookDef; ok: boolean; code: number | null; output: string; ms: number }
 
@@ -20,7 +21,7 @@ export function runHook(h: HookDef, input: Record<string, unknown>, ctx: { folde
     const child = spawn('/bin/bash', ['-c', h.command], {
       cwd: ctx.folder,
       env: {
-        ...process.env,
+        ...withoutCredentials(process.env),
         INVOKE_EVENT: h.event, INVOKE_TOOL: String(input.tool_name ?? ''), INVOKE_FILE: file ?? '',
         INVOKE_FOLDER: ctx.folder, INVOKE_SESSION: ctx.sessionId,
       },

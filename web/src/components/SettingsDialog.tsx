@@ -3,11 +3,13 @@ import type { Connector, ContextPack, Workspace } from '../../../shared/types';
 import { api, shortModel } from '../api';
 import { Icon, IconButton, Modal, type IconName } from './ui';
 import { GuardEditor } from './GuardEditor';
+import { KeyForm, useSetup } from './Setup';
 import { AgentsTab, HooksTab, KitsTab, SkillsTab } from './LibraryEditors';
 
-type Tab = 'rules' | 'kits' | 'skills' | 'agents' | 'hooks' | 'packs' | 'connectors' | 'guards';
+type Tab = 'apikey' | 'rules' | 'kits' | 'skills' | 'agents' | 'hooks' | 'packs' | 'connectors' | 'guards';
 
 const TABS: { id: Tab; label: string; icon: IconName; group: string }[] = [
+  { id: 'apikey', label: 'API key', icon: 'key', group: 'Account' },
   { id: 'rules', label: 'Rules', icon: 'edit', group: 'Workspace' },
   { id: 'guards', label: 'Guards', icon: 'shield', group: 'Workspace' },
   { id: 'kits', label: 'Kits', icon: 'layers', group: 'Library' },
@@ -22,11 +24,12 @@ const kv = (o?: Record<string, string>) => Object.entries(o ?? {}).map(([k, v]) 
 const parseKv = (s: string) => Object.fromEntries(s.split('\n').map(l => l.trim()).filter(l => l.includes('=')).map(l => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1).trim()]));
 
 /** Opens the dialog on that tab with a new, empty item ready to fill in. */
-export type SettingsAdd = 'packs' | 'connectors';
+export type SettingsAdd = 'packs' | 'connectors' | 'apikey';
 const NEW_PACK: ContextPack = { id: '', name: 'New knowledge', notes: '', files: [] };
 
 export function SettingsDialog({ workspace, models, add, onClose }: { workspace: Workspace; models: string[]; add?: SettingsAdd; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>(add ?? 'rules');
+  const setup = useSetup();
   const [ws, setWs] = useState<Workspace>(() => {
     const w = structuredClone(workspace);
     if (add === 'packs') w.packs.push({ ...NEW_PACK });
@@ -62,6 +65,11 @@ export function SettingsDialog({ workspace, models, add, onClose }: { workspace:
       </nav>
       <div className="settings-main">
       <h3 className="settings-title">{TABS.find(t => t.id === tab)?.label}</h3>
+
+      {tab === 'apikey' && <>
+        <p className="muted small">Invoke uses your Anthropic API key to run sessions. It stays on this computer.</p>
+        {setup.status ? <KeyForm status={setup.status} onChange={setup.setStatus} /> : <span className="spinner" />}
+      </>}
 
       {tab === 'rules' && <>
         <p className="muted small">Added to every session's instructions. Applies from each session's next message.</p>
@@ -110,6 +118,14 @@ export function SettingsDialog({ workspace, models, add, onClose }: { workspace:
   );
 }
 
+/** Well-known connectors, one click to add. */
+const PRESETS: { name: string; label: string; note: string; config: Connector['config'] }[] = [
+  { name: 'figma', label: 'Figma (desktop app)', note: 'Figma Dev Mode server: turn it on in the Figma desktop app (Preferences → Enable Dev Mode MCP server).', config: { type: 'http', url: 'http://127.0.0.1:3845/mcp' } },
+  { name: 'playwright', label: 'Playwright (browser screenshots)', note: 'Lets Claude open pages in a browser and take screenshots to check its own designs.', config: { type: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@latest'] } },
+  { name: 'arxiv', label: 'arXiv (papers)', note: 'Search and read arXiv papers. Needs uv installed (uvx).', config: { type: 'stdio', command: 'uvx', args: ['arxiv-mcp-server'] } },
+  { name: 'github', label: 'GitHub', note: 'Issues, pull requests and code. Add GITHUB_PERSONAL_ACCESS_TOKEN under Environment.', config: { type: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] } },
+];
+
 /** Connectors: paste a command or URL to add one; open a row only to change the optional details. */
 function ConnectorsTab({ list, onChange }: { list: Connector[]; onChange: (list: Connector[]) => void }) {
   const [quick, setQuick] = useState('');
@@ -134,6 +150,12 @@ function ConnectorsTab({ list, onChange }: { list: Connector[]; onChange: (list:
       <button className="primary" disabled={!quick.trim()} onClick={add}><Icon name="plus" size={14} />Add</button>
     </div>
     <p className="muted small conn-hint">That is all a connector needs. Invoke names it and works out the type for you.</p>
+    <div className="conn-presets">
+      <span className="muted small">Popular:</span>
+      {PRESETS.filter(p => !list.some(c => c.name === p.name)).map(p => (
+        <button key={p.name} className="small-btn" title={p.note} onClick={() => onChange([...list, { id: '', name: p.name, config: p.config }])}><Icon name="plus" size={11} />{p.label}</button>
+      ))}
+    </div>
 
     {list.length === 0 && <div className="conn-empty"><Icon name="plug" size={20} /><b>No connectors yet</b><span className="muted small">Try <code>npx -y @modelcontextprotocol/server-github</code></span></div>}
     <div className="conn-list">

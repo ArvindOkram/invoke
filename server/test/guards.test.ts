@@ -48,7 +48,16 @@ test('tool rules accept * wildcards', () => {
   assert.equal(evaluate('mcp__github__create_issue', {}, session([rule('tool', 'mcp__github__*', 'allow')]), ws()).action, 'allow');
 });
 
-test('"Allow for session" turns an ask into an allow, but never a block', () => {
+test('"Allow for session" skips the default question, but never a rule that asks or blocks', () => {
   assert.equal(evaluate('Bash', { command: 'ls' }, session([], ['Bash']), ws()).action, 'allow');
+  assert.equal(evaluate('Bash', { command: 'ls' }, session([], ['Bash']), ws([rule('tool', 'Bash', 'ask')])).action, 'allow', 'a broad tool rule is answered');
+  assert.equal(evaluate('Read', { file_path: '/etc/hosts' }, session([], ['Read']), ws()).action, 'ask', 'reads outside the folder still ask');
+  assert.equal(evaluate('Bash', { command: 'git push' }, session([rule('bash', 'git push', 'ask')], ['Bash']), ws()).action, 'ask');
   assert.equal(evaluate('Bash', { command: 'rm -rf /' }, session([rule('bash', 'rm -rf', 'block')], ['Bash']), ws()).action, 'block');
+});
+
+test('asks from a specific rule are marked, so the approval card does not offer "Allow for session"', () => {
+  assert.equal(evaluate('Read', { file_path: '/etc/hosts' }, session(), ws()).specific, true);
+  assert.equal(evaluate('Bash', { command: 'git push' }, session([rule('bash', 'git push', 'ask')]), ws()).specific, true);
+  assert.equal(evaluate('Bash', { command: 'ls' }, session(), ws()).specific, undefined, 'the default question can be allowed for the session');
 });

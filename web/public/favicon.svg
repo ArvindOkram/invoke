@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Direction A2: three sessions side by side; the active centre pane carries a spark (to invoke). -->
+  <rect id="tile" width="64" height="64" rx="16" fill="#2563eb"/>
+  <g id="symbol">
+    <rect x="11" y="15" width="10" height="34" rx="3.5" fill="#ffffff" fill-opacity="0.5"/>
+    <rect x="25" y="15" width="14" height="34" rx="3.5" fill="#ffffff"/>
+    <rect x="43" y="15" width="10" height="34" rx="3.5" fill="#ffffff" fill-opacity="0.5"/>
+    <path id="spark" fill="#2563eb" d="M32 24 C32.7 28.3 33.7 29.3 38 30 C33.7 30.7 32.7 31.7 32 36 C31.3 31.7 30.3 30.7 26 30 C30.3 29.3 31.3 28.3 32 24 Z"/>
+  </g>
+</svg>

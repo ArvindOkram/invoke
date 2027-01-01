@@ -3,6 +3,7 @@ import path from 'node:path';
 import { query, type AgentDefinition, type McpServerConfig, type HookCallback, type HookCallbackMatcher, type HookEvent as SdkHookEvent } from '@anthropic-ai/claude-agent-sdk';
 import type { HookSet } from './hooks.js';
 import { isInside } from './guards.js';
+import { claudeEnv } from './secrets.js';
 import type { Effort, PermissionMode, TokenUsage } from '../shared/types.js';
 
 export type EngineEvent =
@@ -144,6 +145,7 @@ export class ClaudeEngine implements Engine {
     const q = query({
       prompt: t.prompt,
       options: {
+        env: claudeEnv(),
         cwd: t.folder,
         model: t.model,
         resume: t.sdkSessionId,
@@ -231,7 +233,7 @@ export class ClaudeEngine implements Engine {
   async summarize(text: string, model: string): Promise<string> {
     const q = query({
       prompt: `Summarise this work session so another assistant can pick it up. Keep decisions, facts, file paths, open questions and next steps. Under 300 words.\n\n<session>\n${text}\n</session>`,
-      options: { model, maxTurns: 1, tools: [], settingSources: [], persistSession: false },
+      options: { env: claudeEnv(), model, maxTurns: 1, tools: [], settingSources: [], persistSession: false },
     });
     let out = '';
     for await (const m of q) {
@@ -244,7 +246,7 @@ export class ClaudeEngine implements Engine {
   async title(text: string): Promise<string> {
     const q = query({
       prompt: `Write a title of 2 to 6 words for a chat that starts with the message below. Reply with the title only: no quotes, no trailing punctuation.\n\n<message>\n${text.slice(0, 4000)}\n</message>`,
-      options: { model: 'claude-haiku-5-5', maxTurns: 1, tools: [], settingSources: [], persistSession: false },
+      options: { env: claudeEnv(), model: 'claude-haiku-5-5', maxTurns: 1, tools: [], settingSources: [], persistSession: false },
     });
     let out = '';
     for await (const m of q) {
@@ -268,6 +270,7 @@ export class ClaudeEngine implements Engine {
     const q = query({
       prompt: r.prompt,
       options: {
+        env: claudeEnv(),
         cwd: r.folder, model: r.model, effort: r.effort, maxTurns: 20, maxBudgetUsd: r.maxBudgetUsd, abortController: r.abort,
         systemPrompt: r.system, tools: REVIEW_TOOLS,
         settingSources: [], persistSession: false,

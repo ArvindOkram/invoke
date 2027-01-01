@@ -14,6 +14,7 @@ import { dropCheckpoints, rewind, snapshot } from './checkpoints.js';
 import { HookSet } from './hooks.js';
 import { dropSkillPlugin, qualifiedSkill, skillName, writeSkillPlugin } from './kitfiles.js';
 import { searchKnowledge } from './knowledge.js';
+import { renderPreview } from './preview.js';
 import { CMD_RE, expandCommand, listCommands, RESERVED } from './commands.js';
 
 export class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
@@ -530,7 +531,7 @@ export class SessionManager {
     if (!a || !resolve || !r) throw new HttpError(404, 'This approval is no longer waiting');
     r.approvals.delete(approvalId);
     s.approvals = s.approvals.filter(x => x.id !== approvalId);
-    if (decision === 'allow_session' && !s.sessionAllow.includes(a.toolName) && a.toolName !== 'ExitPlanMode') s.sessionAllow.push(a.toolName);
+    if (decision === 'allow_session' && !a.specific && !s.sessionAllow.includes(a.toolName) && a.toolName !== 'ExitPlanMode') s.sessionAllow.push(a.toolName);
     // Approving a plan ends plan mode, so the session may now make the changes.
     if (a.toolName === 'ExitPlanMode' && decision !== 'deny') { s.permissionMode = 'default'; s.planCycle = undefined; }
     if (s.approvals.length === 0) s.status = 'running';
@@ -544,6 +545,7 @@ export class SessionManager {
   private systemAppend(s: Session): string {
     const parts: string[] = [];
     parts.push(`You are running inside Invoke, a workspace where the user runs several sessions side by side. This session is "${s.name}". Its working folder is ${s.folder}.`);
+    parts.push(WORKING_STYLE);
     if (this.workspace.rules.trim()) parts.push(`<workspace_rules>\n${this.workspace.rules.trim()}\n</workspace_rules>`);
     if (s.instructions.trim()) parts.push(`<session_instructions>\n${s.instructions.trim()}\n</session_instructions>`);
     for (const p of this.workspace.packs.filter(p => s.packIds.includes(p.id))) {
@@ -583,6 +585,14 @@ export class SessionManager {
         return text(this.transcript(other, args.last ?? 40, 30000));
       }),
     ];
+    tools.push(tool('preview_design', 'Look at an HTML page or SVG you made in the working folder, rendered in a real browser. Pages come back as screenshots at each width (default 375 and 1440); an SVG comes back on light and dark backgrounds and at 64, 32 and 16px. Use it to check your own visual work and fix what you see.',
+      { path: z.string().describe('File path inside the working folder, e.g. site/index.html or brand/logo/primary.svg'), widths: z.array(z.number().int().min(320).max(1920)).max(4).optional() },
+      async args => {
+        try {
+          const shots = await renderPreview(s.folder, args.path, args.widths?.length ? args.widths : [375, 1440]);
+          return { content: shots.flatMap(x => [{ type: 'text' as const, text: `${args.path}: ${x.label}` }, { type: 'image' as const, data: x.png, mimeType: 'image/png' }]) };
+        } catch (e) { return text(e instanceof Error ? e.message : String(e), true); }
+      }));
     const packs = this.workspace.packs.filter(p => s.packIds.includes(p.id) && p.files.length);
     if (packs.length) {
       tools.push(tool('search_knowledge', `Search this session's knowledge (${packs.map(p => p.name).join(', ')}) by keywords. Returns matching files and lines.`,
@@ -718,7 +728,7 @@ export class SessionManager {
         return { allow: false, message: `Blocked by Invoke guard. ${d.reason}` };
       }
       audit({ sessionId: s.id, session: s.name, event: 'tool_asked', tool: toolName, summary, reason: d.reason });
-      const a: Approval = { id: id(), toolName, summary, reason: d.reason, input, createdAt: Date.now(), ...planInfo };
+      const a: Approval = { id: id(), toolName, summary, reason: d.reason, input, createdAt: Date.now(), specific: d.specific, ...planInfo };
       s.approvals.push(a);
       s.status = 'needs_you';
       this.touch(s);
@@ -763,7 +773,7 @@ export class SessionManager {
           item.tool.status = blocked ? 'blocked' : ev.isError ? 'error' : 'done';
           item.tool.resultPreview = ev.output.slice(0, 2000);
           const fp = (ev.isError ? undefined : (item.tool.input as { file_path?: string })?.file_path);
-          if (fp && /\.(md|markdown|mdx)$/i.test(fp) && ['Write', 'Edit', 'MultiEdit'].includes(item.tool.name) && isInside(s.folder, fp)) {
+          if (fp && /\.(md|markdown|mdx|svg|html?)$/i.test(fp) && ['Write', 'Edit', 'MultiEdit'].includes(item.tool.name) && isInside(s.folder, fp)) {
             item.tool.docPath = path.relative(s.folder, path.resolve(s.folder, fp));
           }
           this.updateItem(s, item);
@@ -888,6 +898,18 @@ function applyLimits(s: Session, l: Limits) {
 function normStatus(v: unknown): Todo['status'] {
   return v === 'completed' || v === 'in_progress' ? v : 'pending';
 }
+
+/**
+ * House rules for every session, whatever the kit. They come from evaluating each kit: these were the habits
+ * that separated trustworthy work from plausible-looking work.
+ */
+const WORKING_STYLE = `<working_style>
+- Lead with the answer or result, then the detail. Keep it plain and short.
+- If you had to assume something that matters, say so near the top.
+- Use only facts from the user, their files and sources you can cite. Mark a missing fact as [NEEDS SOURCE] and a choice only the user can make as [NEEDS DECISION]. Never invent numbers, quotes, reviews or personal stories for real people.
+- Save anything the user will keep (code, reports, drafts, designs) as files in the working folder and name them.
+- Before you say you are done, check your work in the way that fits it: run the tests, recompute key numbers, preview what you designed (preview_design), or re-read against the request. End with one line starting "Checked:" saying what you checked and anything you could not check.
+</working_style>`;
 
 /** A new file under .claude/plans/ named from the plan's first heading, never overwriting an older plan. */
 function planFile(folder: string, plan: string, fallback: string) {

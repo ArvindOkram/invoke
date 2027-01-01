@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Direction C, "Prompt": a command chevron feeding several threads at once. -->
+  <rect id="tile" width="64" height="64" rx="16" fill="#2563eb"/>
+  <g id="symbol" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 21 L26 32 L15 43" stroke-width="6"/>
+    <path d="M33 22 H49" stroke-width="5"/>
+    <path d="M33 32 H49" stroke-width="5" stroke-opacity="0.7"/>
+    <path d="M33 42 H49" stroke-width="5" stroke-opacity="0.45"/>
+  </g>
+</svg>

@@ -20,7 +20,7 @@ npm run start:mock
 
 For development with hot reload, run `npm run dev` (or `npm run dev:mock`) and open http://localhost:5173.
 
-**How it works:** a 5-minute code tour is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Run `npm run check` (type-check + tests) after changes.
+Run `npm run check` (type-check + tests) after changes.
 
 Requires Node 20 or later. Data (sessions, settings, transcripts) lives in `~/.invoke/state.json`; set `INVOKE_HOME` to move it, and `PORT` to change the port.
 

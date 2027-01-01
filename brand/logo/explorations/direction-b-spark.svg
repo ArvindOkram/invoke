@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Direction B, "Invoke": an I whose top is a spark, the moment you call something into being. -->
+  <rect id="tile" width="64" height="64" rx="16" fill="#2563eb"/>
+  <g id="symbol" fill="#ffffff">
+    <path d="M32 6 C33.2 12.6 35.4 14.8 42 16 C35.4 17.2 33.2 19.4 32 26 C30.8 19.4 28.6 17.2 22 16 C28.6 14.8 30.8 12.6 32 6 Z"/>
+    <rect x="28" y="30" width="8" height="20" rx="4"/>
+    <rect x="20" y="49" width="24" height="7" rx="3.5"/>
+  </g>
+</svg>

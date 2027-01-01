@@ -4,6 +4,7 @@ import { api, money } from '../api';
 import { Icon, IconButton, Markdown, relTime, useLocalState, useToastError, type IconName } from './ui';
 import { describeGuard, GuardEditor } from './GuardEditor';
 import { PickSession } from './Chat';
+import { DesignPreview } from './DesignPreview';
 import { StatusDot } from './Sidebar';
 
 export type PanelTab = 'setup' | 'docs' | 'activity';
@@ -149,13 +150,20 @@ function Docs({ session: s, sessions, open, onOpen, tick }: {
   const [sendTo, setSendTo] = useState(false);
   const others = sessions.filter(x => x.id !== s.id && !x.archived);
 
-  useEffect(() => { api<DocEntry[]>('GET', `/api/sessions/${s.id}/docs`).then(setDocs).catch(e => setErr(String(e.message))); }, [s.id, tick?.n]);
+  // A build can change hundreds of files at once: refresh the list once they settle.
+  useEffect(() => {
+    const t = setTimeout(() => api<DocEntry[]>('GET', `/api/sessions/${s.id}/docs`).then(setDocs).catch(e => setErr(String(e.message))), tick ? 300 : 0);
+    return () => clearTimeout(t);
+  }, [s.id, tick?.n]);
+  // The open doc reloads only when that file changed.
+  const [version, setVersion] = useState(0);
+  useEffect(() => { if (tick && tick.path === open) setVersion(v => v + 1); }, [tick?.n]);
   useEffect(() => {
     if (!open) return;
     api<{ content: string }>('GET', `/api/sessions/${s.id}/doc?path=${encodeURIComponent(open)}`)
       .then(r => { setContent(r.content); setErr(''); })
       .catch(e => setErr(String(e.message)));
-  }, [s.id, open, tick?.n]);
+  }, [s.id, open, version]);
 
   if (open) {
     return (
@@ -165,7 +173,7 @@ function Docs({ session: s, sessions, open, onOpen, tick }: {
           <span className="small reader-path" title={open}>{open}</span>
           <button className="small-btn" disabled={!others.length} onClick={() => setSendTo(true)}>Send to session</button>
         </div>
-        {err ? <p className="error-bar">{err}</p> : <Markdown text={content} />}
+        {err ? <p className="error-bar">{err}</p> : /\.(svg|html?)$/i.test(open) ? <DesignPreview sessionId={s.id} path={open} tick={version} /> : <Markdown text={content} />}
         {sendTo && (
           <PickSession title="Send this doc to…" others={others} onClose={() => setSendTo(false)}
             note="The doc is added to that session as shared context and goes out with its next message."
@@ -176,13 +184,13 @@ function Docs({ session: s, sessions, open, onOpen, tick }: {
   }
   return (
     <div className="panel-body">
-      <p className="muted small">Markdown files in <code>{s.folder}</code>. They refresh as sessions write them.</p>
+      <p className="muted small">Docs, logos (SVG) and web pages (HTML) in <code>{s.folder}</code>. They refresh as sessions write them.</p>
       {err && <p className="error-bar">{err}</p>}
-      {docs.length === 0 ? <p className="muted small">No Markdown files yet.</p> : (
+      {docs.length === 0 ? <p className="muted small">Nothing here yet.</p> : (
         <ul className="docs">
           {docs.map(d => (
             <li key={d.path}><button className="doc" onClick={() => onOpen(d.path)}>
-              <Icon name="file" size={15} />
+              <Icon name={/\.svg$/i.test(d.path) ? 'layers' : /\.html?$/i.test(d.path) ? 'monitor' : 'file'} size={15} />
               <span className="doc-text"><span className="doc-name">{d.path.split('/').pop()}</span>
                 <span className="muted small truncate">{d.path.includes('/') ? `${d.path.slice(0, d.path.lastIndexOf('/'))} · ` : ''}{relTime(d.mtime)}</span></span>
             </button></li>

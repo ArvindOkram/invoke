@@ -14,9 +14,13 @@ export function StatusDot({ status }: { status: Session['status'] }) {
 
 export function Logo({ size = 26 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden className="logo">
-      <rect width="32" height="32" rx="9" fill="var(--accent)" />
-      <path d="M11 9h10M16 9v14M11 23h10" stroke="#fff" strokeWidth="3" strokeLinecap="round" />
+    // Three sessions side by side; the active one carries a spark. Source files: brand/logo/.
+    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden className="logo">
+      <rect width="64" height="64" rx="16" fill="var(--accent)" />
+      <rect x="11" y="15" width="10" height="34" rx="3.5" fill="#fff" fillOpacity="0.5" />
+      <rect x="25" y="15" width="14" height="34" rx="3.5" fill="#fff" />
+      <rect x="43" y="15" width="10" height="34" rx="3.5" fill="#fff" fillOpacity="0.5" />
+      <path fill="var(--accent)" d="M32 24C32.7 28.3 33.7 29.3 38 30C33.7 30.7 32.7 31.7 32 36C31.3 31.7 30.3 30.7 26 30C30.3 29.3 31.3 28.3 32 24Z" />
     </svg>
   );
 }
@@ -106,7 +110,7 @@ function Card({ s, selected, onClick, index }: { s: Session; selected: boolean; 
     : s.status === 'error' ? (s.error ?? 'Error')
     : s.currentStep || (total ? `${done} of ${total} steps` : STATUS_LABEL[s.status]);
   return (
-    <button className={`card ${selected ? 'selected' : ''} card-${s.status}`} onClick={onClick} aria-current={selected || undefined}>
+    <button className={`card ${selected ? 'selected' : ''} card-${s.status}`} data-kit={s.kitId} onClick={onClick} aria-current={selected || undefined}>
       <div className="card-top">
         <StatusDot status={s.status} />
         <span className="card-name">{s.name}</span>

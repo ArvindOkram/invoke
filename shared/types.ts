@@ -124,6 +124,8 @@ export interface Workspace {
   hooks: HookDef[];
   /** Built-in item ids the user removed, so upgrades do not add them back. */
   dismissed?: string[];
+  /** Fingerprint of each built-in's text as last shipped (and kit guard patterns), so an unedited built-in can take newer wording. */
+  shipped?: Record<string, string>;
   defaultModel: string;
 }
 
@@ -181,6 +183,8 @@ export interface Approval {
   reviews?: PlanReview[];
   /** The reviews are of the first draft; Claude revised the plan after them. */
   planRevised?: boolean;
+  /** Asked because of a specific rule (a command, a path, the folder boundary), so "Allow for session" cannot answer it. */
+  specific?: boolean;
 }
 
 /** A "/name" the composer offers: a command file from the folder or the user's home, or one of the session's skills. */

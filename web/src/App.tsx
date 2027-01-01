@@ -5,6 +5,7 @@ import { Chat } from './components/Chat';
 import { RightPanel, type PanelTab } from './components/RightPanel';
 import { NewSessionDialog } from './components/NewSessionDialog';
 import { SettingsDialog, type SettingsAdd } from './components/SettingsDialog';
+import { Onboarding, useSetup } from './components/Setup';
 import { Palette, Shortcuts, type Command } from './components/Palette';
 import { AskHost, Icon, MOD, Toaster, toast, useLocalState } from './components/ui';
 import type { SessionStatus } from '../../shared/types';
@@ -22,6 +23,10 @@ export function App() {
   const [settingsAdd, setSettingsAdd] = useState<SettingsAdd | undefined>();
   const [showPalette, setShowPalette] = useState(false);
   const [showKeys, setShowKeys] = useState(false);
+  const setup = useSetup();
+  // Decided once, when the server answers: first run (no key) shows setup until the user starts or skips.
+  const [showSetup, setShowSetup] = useState<boolean | undefined>();
+  useEffect(() => { if (setup.status && showSetup === undefined) setShowSetup(!setup.status.hasKey && !setup.status.mock); }, [setup.status, showSetup]);
   const [panelOpen, setPanelOpen] = useLocalState('invoke.panelOpen', true);
   // On a narrow window the panel is a drawer over the chat, so it starts closed.
   useEffect(() => { if (window.matchMedia('(max-width: 1100px)').matches) setPanelOpen(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -151,9 +156,14 @@ export function App() {
     );
   }
 
+  if (showSetup && setup.status) {
+    return <><Onboarding status={setup.status} onChange={setup.setStatus} onSkip={() => setShowSetup(false)}
+      onStart={() => { setShowSetup(false); setShowNew(true); }} /><AskHost /><Toaster /></>;
+  }
+
   const showPanel = !!(current && panelOpen && state.workspace);
   return (
-    <div className={`app ${sidebarOpen ? '' : 'no-sidebar'} ${showPanel ? 'with-panel' : ''} ${mobileNav ? 'mobile-nav' : ''}`}
+    <div className={`app ${sidebarOpen ? '' : 'no-sidebar'} ${showPanel ? 'with-panel' : ''} ${mobileNav ? 'mobile-nav' : ''}`} data-kit={current?.kitId}
       style={{ '--panel-w': `${panelWidth}px`, '--sb-w': `${sidebarWidth}px` } as React.CSSProperties}>
       <Sidebar
         sessions={visible}

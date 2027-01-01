@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import type { PermissionMode, Session, Workspace } from '../../../shared/types';
 import { api, plural, shortModel } from '../api';
-import { Icon, Modal, type IconName } from './ui';
+import { Icon, Modal } from './ui';
+import { lookFor } from '../kitLook';
 
 const LAST_FOLDER = 'invoke.lastFolder';
 const recall = () => { try { return localStorage.getItem(LAST_FOLDER) ?? ''; } catch { return ''; } };
 
-const KIT_ICON: Record<string, IconName> = { coding: 'terminal', marketing: 'sparkles', research: 'book', data: 'activity', design: 'layers' };
 
 export function NewSessionDialog({ workspace: ws, models, onClose, onCreated }: {
   workspace: Workspace; models: string[]; onClose: () => void; onCreated: (id: string) => void;
@@ -80,8 +80,8 @@ export function NewSessionDialog({ workspace: ws, models, onClose, onCreated }: 
           <b>Blank</b><span className="kit-desc">Plain chat with workspace rules only</span>
         </button>
         {ws.kits.map(k => (
-          <button key={k.id} className={`kit-card ${kitId === k.id ? 'on' : ''}`} onClick={() => pickKit(k.id)}>
-            <span className="kit-ic"><Icon name={KIT_ICON[k.id] ?? 'layers'} /></span>
+          <button key={k.id} data-kit={k.id} className={`kit-card ${kitId === k.id ? 'on' : ''}`} onClick={() => pickKit(k.id)}>
+            <span className="kit-ic"><Icon name={lookFor(k.id).icon} /></span>
             <b>{k.name}</b><span className="kit-desc">{k.description}</span>
             <span className="kit-counts">{plural(k.skillIds.length, 'skill')} · {plural(k.agentIds.length, 'agent')} · {plural(k.hookIds.length, 'hook')}</span>
           </button>
