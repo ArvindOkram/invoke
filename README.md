@@ -20,6 +20,8 @@ npm run start:mock
 
 For development with hot reload, run `npm run dev` (or `npm run dev:mock`) and open http://localhost:5173.
 
+Run `npm run check` (type-check + tests) after changes.
+
 Requires Node 20 or later. Data (sessions, settings, transcripts) lives in `~/.invoke/state.json`; set `INVOKE_HOME` to move it, and `PORT` to change the port.
 
 ## What you get
@@ -36,7 +38,6 @@ Requires Node 20 or later. Data (sessions, settings, transcripts) lives in `~/.i
 | Hooks | Shell commands run in the session folder before or after tools, on each message, at session start, or when Claude finishes. A failing hook can tell Claude, stop the action, or be ignored. |
 | Knowledge | Notes plus files and folders. Claude searches them with a built-in `search_knowledge` tool instead of loading everything. |
 | Guards | Block, Ask me or Allow on tools, shell commands and file paths. The strictest match wins, so a session can tighten workspace guards but never loosen them. Writes outside the working folder are always blocked. Ask me shows an approval card: Approve, Allow for session, or Deny with a note. |
-| Context packs | Reusable notes and file lists, switched on per session. |
 | Connectors | MCP servers (stdio, HTTP, SSE) set up once, switched on per session, with connection status. |
 | Sharing | Nothing is shared automatically. **Connect session** links two sessions, and linked sessions can read each other through a built-in tool. **Share context** sends a summary, the last reply or recent messages. A line `/link-chat <link>` in a prompt links that session and pulls its context into the message. |
 | Doc reader | The Docs tab lists the Markdown files in the session's folder and renders them. It refreshes live as sessions write them. Open a file from any "Wrote … .md" card, or send a doc to another session. |

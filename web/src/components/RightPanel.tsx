@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import type { GuardRule, Session, Workspace } from '../../../shared/types';
 import { api, money } from '../api';
 import { Icon, IconButton, Markdown, relTime, useLocalState, useToastError, type IconName } from './ui';
-import { GuardEditor } from './GuardEditor';
+import { describeGuard, GuardEditor } from './GuardEditor';
 import { PickSession } from './Chat';
+import { DesignPreview } from './DesignPreview';
 import { StatusDot } from './Sidebar';
 
 export type PanelTab = 'setup' | 'docs' | 'activity';
@@ -12,7 +13,7 @@ export function RightPanel(props: {
   session: Session; sessions: Session[]; workspace: Workspace;
   tab: PanelTab; onTab: (t: PanelTab) => void;
   openDoc?: string; onOpenDoc: (p?: string) => void;
-  docsTick?: { path: string; n: number }; onClose: () => void;
+  docsTick?: { path: string; n: number }; onClose: () => void; onAdd: (kind: 'packs' | 'connectors') => void;
 }) {
   const TABS: { id: PanelTab; label: string; icon: IconName }[] = [
     { id: 'setup', label: 'Setup', icon: 'settings' }, { id: 'docs', label: 'Docs', icon: 'file' }, { id: 'activity', label: 'Activity', icon: 'activity' },
@@ -27,7 +28,7 @@ export function RightPanel(props: {
         ))}
         <IconButton icon="x" label="Close panel" onClick={props.onClose} className="right" />
       </div>
-      {props.tab === 'setup' && <Setup key={props.session.id} session={props.session} sessions={props.sessions} workspace={props.workspace} />}
+      {props.tab === 'setup' && <Setup key={props.session.id} session={props.session} sessions={props.sessions} workspace={props.workspace} onAdd={props.onAdd} />}
       {props.tab === 'docs' && <Docs key={props.session.id} session={props.session} sessions={props.sessions} open={props.openDoc} onOpen={props.onOpenDoc} tick={props.docsTick} />}
       {props.tab === 'activity' && <Activity key={props.session.id} session={props.session} />}
     </aside>
@@ -50,7 +51,7 @@ function Section({ title, children, right, id }: { title: string; children: Reac
   );
 }
 
-function Setup({ session: s, sessions, workspace: ws }: { session: Session; sessions: Session[]; workspace: Workspace }) {
+function Setup({ session: s, sessions, workspace: ws, onAdd }: { session: Session; sessions: Session[]; workspace: Workspace; onAdd: (kind: 'packs' | 'connectors') => void }) {
   const fail = useToastError();
   const [instructions, setInstructions] = useState(s.instructions);
   const [guards, setGuards] = useState<GuardRule[]>(s.guards);
@@ -96,8 +97,8 @@ function Setup({ session: s, sessions, workspace: ws }: { session: Session; sess
       <Toggles title="Hooks" hint="Commands run in this folder at set moments. Edit them in Settings → Hooks."
         all={ws.hooks} on={s.hookIds ?? []} kitIds={kit?.hookIds} onChange={hookIds => patch({ hookIds })} />
 
-      <Section title="Knowledge">
-        {ws.packs.length === 0 ? <p className="muted small">No knowledge yet. Add it in Settings → Knowledge.</p> : ws.packs.map(p => (
+      <Section title="Knowledge" right={<IconButton icon="plus" size={14} label="Add knowledge" onClick={() => onAdd('packs')} />}>
+        {ws.packs.length === 0 ? <p className="muted small">No knowledge yet. Add some with the + button.</p> : ws.packs.map(p => (
           <label key={p.id} className="check">
             <input type="checkbox" checked={s.packIds.includes(p.id)}
               onChange={e => patch({ packIds: e.target.checked ? [...s.packIds, p.id] : s.packIds.filter(x => x !== p.id) })} />
@@ -106,8 +107,8 @@ function Setup({ session: s, sessions, workspace: ws }: { session: Session; sess
         ))}
       </Section>
 
-      <Section title="Connectors">
-        {ws.connectors.length === 0 ? <p className="muted small">No MCP servers yet. Add them in workspace settings.</p> : ws.connectors.map(c => (
+      <Section title="Connectors" right={<IconButton icon="plus" size={14} label="Add connector" onClick={() => onAdd('connectors')} />}>
+        {ws.connectors.length === 0 ? <p className="muted small">No MCP servers yet. Add one with the + button.</p> : ws.connectors.map(c => (
           <label key={c.id} className="check">
             <input type="checkbox" checked={s.connectorIds.includes(c.id)}
               onChange={e => patch({ connectorIds: e.target.checked ? [...s.connectorIds, c.id] : s.connectorIds.filter(x => x !== c.id) })} />
@@ -121,7 +122,7 @@ function Setup({ session: s, sessions, workspace: ws }: { session: Session; sess
         <GuardEditor value={guards} onChange={setGuards} />
         <details className="small">
           <summary>Workspace guards ({ws.guards.length}) always apply</summary>
-          <ul className="plain">{ws.guards.map(g => <li key={g.id}><span className={`act-tag act-${g.action}`}>{g.action}</span> {g.label || g.pattern}</li>)}</ul>
+          <ul className="plain grules-ro">{ws.guards.map(g => <li key={g.id}><span className={`gpill gpill-${g.action}`}>{g.action === 'ask' ? 'Ask me' : g.action === 'block' ? 'Block' : 'Allow'}</span>{describeGuard(g)}</li>)}</ul>
         </details>
         {s.sessionAllow.length > 0 && <p className="muted small">Allowed for this session: {s.sessionAllow.join(', ')}</p>}
       </Section>
@@ -149,13 +150,20 @@ function Docs({ session: s, sessions, open, onOpen, tick }: {
   const [sendTo, setSendTo] = useState(false);
   const others = sessions.filter(x => x.id !== s.id && !x.archived);
 
-  useEffect(() => { api<DocEntry[]>('GET', `/api/sessions/${s.id}/docs`).then(setDocs).catch(e => setErr(String(e.message))); }, [s.id, tick?.n]);
+  // A build can change hundreds of files at once: refresh the list once they settle.
+  useEffect(() => {
+    const t = setTimeout(() => api<DocEntry[]>('GET', `/api/sessions/${s.id}/docs`).then(setDocs).catch(e => setErr(String(e.message))), tick ? 300 : 0);
+    return () => clearTimeout(t);
+  }, [s.id, tick?.n]);
+  // The open doc reloads only when that file changed.
+  const [version, setVersion] = useState(0);
+  useEffect(() => { if (tick && tick.path === open) setVersion(v => v + 1); }, [tick?.n]);
   useEffect(() => {
     if (!open) return;
     api<{ content: string }>('GET', `/api/sessions/${s.id}/doc?path=${encodeURIComponent(open)}`)
       .then(r => { setContent(r.content); setErr(''); })
       .catch(e => setErr(String(e.message)));
-  }, [s.id, open, tick?.n]);
+  }, [s.id, open, version]);
 
   if (open) {
     return (
@@ -165,7 +173,7 @@ function Docs({ session: s, sessions, open, onOpen, tick }: {
           <span className="small reader-path" title={open}>{open}</span>
           <button className="small-btn" disabled={!others.length} onClick={() => setSendTo(true)}>Send to session</button>
         </div>
-        {err ? <p className="error-bar">{err}</p> : <Markdown text={content} />}
+        {err ? <p className="error-bar">{err}</p> : /\.(svg|html?)$/i.test(open) ? <DesignPreview sessionId={s.id} path={open} tick={version} /> : <Markdown text={content} />}
         {sendTo && (
           <PickSession title="Send this doc to…" others={others} onClose={() => setSendTo(false)}
             note="The doc is added to that session as shared context and goes out with its next message."
@@ -176,13 +184,13 @@ function Docs({ session: s, sessions, open, onOpen, tick }: {
   }
   return (
     <div className="panel-body">
-      <p className="muted small">Markdown files in <code>{s.folder}</code>. They refresh as sessions write them.</p>
+      <p className="muted small">Docs, logos (SVG) and web pages (HTML) in <code>{s.folder}</code>. They refresh as sessions write them.</p>
       {err && <p className="error-bar">{err}</p>}
-      {docs.length === 0 ? <p className="muted small">No Markdown files yet.</p> : (
+      {docs.length === 0 ? <p className="muted small">Nothing here yet.</p> : (
         <ul className="docs">
           {docs.map(d => (
             <li key={d.path}><button className="doc" onClick={() => onOpen(d.path)}>
-              <Icon name="file" size={15} />
+              <Icon name={/\.svg$/i.test(d.path) ? 'layers' : /\.html?$/i.test(d.path) ? 'monitor' : 'file'} size={15} />
               <span className="doc-text"><span className="doc-name">{d.path.split('/').pop()}</span>
                 <span className="muted small truncate">{d.path.includes('/') ? `${d.path.slice(0, d.path.lastIndexOf('/'))} · ` : ''}{relTime(d.mtime)}</span></span>
             </button></li>
@@ -233,7 +241,7 @@ function Activity({ session: s }: { session: Session }) {
   useEffect(() => {
     api<AuditEntry[]>('GET', `/api/audit?session=${s.id}&limit=500`).then(setEntries).catch(e => setErr(String(e.message)));
   }, [s.id, s.updatedAt]);
-  const shown = filter === 'all' ? entries : entries.filter(e => ['tool_blocked', 'tool_asked', 'approval', 'rewind', 'budget_stop', 'message', 'turn_end'].includes(e.event));
+  const shown = filter === 'all' ? entries : entries.filter(e => ['tool_blocked', 'tool_asked', 'approval', 'rewind', 'budget_stop', 'plan_review', 'message', 'turn_end'].includes(e.event));
   return (
     <div className="panel-body">
       <div>

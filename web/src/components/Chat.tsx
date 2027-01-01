@@ -1,22 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ChatItem, Effort, PermissionMode, Session, Workspace } from '../../../shared/types';
+import type { ChatItem, Effort, PermissionMode, Session, SlashCommand, Workspace } from '../../../shared/types';
 import { api, compactNumber, money, sessionLink, shortModel, tokenBreakdown, tokens } from '../api';
 import { Icon, IconButton, Markdown, Menu, Modal, MOD, chooseDialog, confirmDialog, toast, useToastError, type IconName } from './ui';
 import { StatusDot } from './Sidebar';
+import { lookFor } from '../kitLook';
 
 const SLASH = [
   { cmd: '/compact', desc: 'Summarise the conversation to free up the context window' },
   { cmd: '/link-chat ', desc: 'Pull another session’s context into this message (paste its link)' },
 ];
 
-const STARTERS: Record<string, string[]> = {
-  coding: ['Give me a tour of this codebase', 'Find and fix the failing tests', 'Review my uncommitted changes', 'Add tests for the least-covered module'],
-  marketing: ['Draft a campaign brief for our next launch', 'Write 5 LinkedIn posts from the latest blog', 'Plan a 4-email welcome sequence', 'Rewrite this landing page hero'],
-  research: ['Write a research brief on…', 'Compare the top 5 competitors in…', 'Summarise the key papers on…', 'Fact-check this draft'],
-  data: ['Profile the CSV files in this folder', 'What changed in the numbers last month?', 'Suggest the right chart for this data', 'Review this SQL for mistakes'],
-  design: ['Critique this screen design', 'Write UI copy for the signup flow', 'Run an accessibility check', 'Map the user flow for onboarding'],
-};
-const DEFAULT_STARTERS = ['What is in this folder?', 'Make a plan before changing anything', 'Summarise the README', 'Find TODOs and list them'];
 
 export function Chat(props: {
   session: Session; sessions: Session[]; models: string[]; workspace?: Workspace;
@@ -37,6 +30,15 @@ export function Chat(props: {
   const [atBottom, setAtBottom] = useState(true);
   const [editingName, setEditingName] = useState(false);
   const [slashI, setSlashI] = useState(0);
+  const [commands, setCommands] = useState<SlashCommand[]>([]);
+  // Command files can change on disk, so reload them each time the user starts typing a command.
+  const typingSlash = text.startsWith('/');
+  useEffect(() => {
+    if (!typingSlash) return;
+    let live = true;
+    api<SlashCommand[]>('GET', `/api/sessions/${s.id}/commands`).then(c => { if (live) setCommands(c); }, () => { /* keep the last list */ });
+    return () => { live = false; };
+  }, [s.id, typingSlash]);
   const fileInput = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -132,9 +134,10 @@ export function Chat(props: {
 
   const ctx = s.context;
   const ctxPct = ctx ? Math.min(100, Math.round((ctx.used / ctx.max) * 100)) : 0;
-  const slash = text.startsWith('/') && !text.includes('\n') ? SLASH.filter(c => c.cmd.startsWith(text.split(' ')[0]) && text.length <= c.cmd.length) : [];
+  const allSlash = [...SLASH, ...commands.map(c => ({ cmd: `/${c.name} `, desc: [c.hint, c.description || (c.source === 'skill' ? 'Skill' : 'Command file')].filter(Boolean).join(' · ') }))];
+  const slash = typingSlash && !text.includes('\n') ? allSlash.filter(c => c.cmd.startsWith(text.split(' ')[0]) && text.length <= c.cmd.length) : [];
   const canSend = !sending && uploading === 0 && (!!text.trim() || attachments.length > 0);
-  const starters = STARTERS[kit?.id ?? ''] ?? DEFAULT_STARTERS;
+  const look = lookFor(kit?.id);
   const groups = groupItems(s.messages);
 
   return (
@@ -222,11 +225,16 @@ export function Chat(props: {
         <div className="thread">
           {s.messages.length === 0 && (
             <div className="start">
-              <div className="start-icon"><Icon name="sparkles" size={26} /></div>
-              <h2>What should this session work on?</h2>
-              <p>It works in <code>{s.folder}</code>{kit ? <> with the <b>{kit.name}</b> kit</> : null}. {s.permissionMode === 'plan' ? 'It plans first and waits for your approval before changing files.' : 'Risky actions wait for your approval.'}</p>
+              <div className="start-icon"><Icon name={look.icon} size={26} /></div>
+              <h2 className="start-hero">{look.hero}</h2>
+              <p>{look.sub} Working in <code>{s.folder.split('/').pop() || s.folder}</code>{s.permissionMode === 'plan' ? ', plans first.' : '.'}</p>
               <div className="starters">
-                {starters.map(t => <button key={t} onClick={() => { setText(t); input.current?.focus(); }}>{t}</button>)}
+                {look.starters.map(t => (
+                  <button key={t.title} onClick={() => { setText(t.prompt); input.current?.focus(); }}>
+                    <span className="starter-ic"><Icon name={t.icon} size={15} /></span>
+                    <span className="starter-text"><b>{t.title}</b><span>{t.prompt}</span></span>
+                  </button>
+                ))}
               </div>
             </div>
           )}
@@ -422,6 +430,7 @@ function Item({ item, onHandoff, onRewind, onCompare, sourceName }: {
       </span></div>
     );
   }
+  if (item.commandOutput) return <div className="msg cmd-out"><Markdown text={item.text} /></div>;
   if (item.role === 'system') return <div className="msg system"><span>{item.text}</span></div>;
   if (item.role === 'context') {
     return (
@@ -462,8 +471,20 @@ function ApprovalCard({ sessionId, a }: { sessionId: string; a: Session['approva
     return (
       <div className="approval">
         <div className="approval-title"><Icon name="list" />Plan ready for your approval</div>
+        {a.reviews && a.reviews.length > 0 && (
+          <div className="reviews">
+            <span className="muted small">{a.planRevised ? 'First draft reviewed by' : 'Reviewed by'}</span>
+            {a.reviews.map(v => (
+              <details key={v.reviewer} className={`review review-${v.verdict}`}>
+                <summary><Icon name={v.verdict === 'pass' ? 'check' : 'alert'} size={12} />{v.reviewer}</summary>
+                <div className="review-notes"><Markdown text={v.notes || '(no notes)'} /></div>
+              </details>
+            ))}
+          </div>
+        )}
+        {a.planRevised && <div className="approval-note">Reviewers raised concerns on the first draft and Claude revised the plan below. The revision was not reviewed again; open a chip to check its points.</div>}
         <div className="plan"><Markdown text={plan || '(no plan text)'} /></div>
-        <div className="approval-note">Approving ends plan mode, so the session can change files (guards still apply).</div>
+        <div className="approval-note">{a.planPath && <>Saved to <code>{a.planPath}</code>. </>}Approving ends plan mode, so the session can change files (guards still apply).</div>
         {showInput && <input autoFocus placeholder="What should change in the plan?" value={note} onChange={e => setNote(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void decide('deny'); }} />}
         <div className="approval-actions">
           <button className="primary" onClick={() => decide('approve')}><Icon name="check" size={14} />Approve plan</button>
@@ -481,7 +502,8 @@ function ApprovalCard({ sessionId, a }: { sessionId: string; a: Session['approva
       {showInput && <input autoFocus placeholder="Optional note for Claude (why, or what to do instead)" value={note} onChange={e => setNote(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void decide('deny'); }} />}
       <div className="approval-actions">
         <button className="primary" onClick={() => decide('approve')}><Icon name="check" size={14} />Approve</button>
-        <button onClick={() => decide('allow_session')} title={`Allow ${a.toolName} for the rest of this session`}>Allow for session</button>
+        {/* A specific rule (a command, a path, the folder boundary) asks every time, so there is nothing to allow for the session. */}
+        {!a.specific && <button onClick={() => decide('allow_session')} title={`Allow ${a.toolName} for the rest of this session`}>Allow for session</button>}
         <button className="danger" onClick={() => (showInput ? decide('deny') : setShowInput(true))}>{showInput ? 'Deny with note' : 'Deny'}</button>
         <button className="link small right" onClick={() => setShowDetails(v => !v)}>{showDetails ? 'Hide details' : 'Details'}</button>
       </div>

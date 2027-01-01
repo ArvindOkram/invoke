@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Component, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { InsightBlock } from './Insights';
 
 // ---------- Icons (stroke icons on a 24px grid) ----------
 const PATHS = {
@@ -38,6 +39,7 @@ const PATHS = {
   shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
   sparkles: 'M12 3l1.9 5.8L20 10.7l-5.8 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9z M5 3v4 M3 5h4 M19 17v4 M17 19h4',
   bolt: 'M13 2 3 14h9l-1 8 10-12h-9z',
+  key: 'M15 7a4 4 0 1 1-3.9 4.9L3 20v-3h3v-3h3l1.1-1.1A4 4 0 0 1 15 7z M16.5 9.5h.01',
   keyboard: 'M2 6h20v12H2z M6 10h.01 M10 10h.01 M14 10h.01 M18 10h.01 M7 14h10',
   command: 'M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3',
   menu: 'M4 6h16 M4 12h16 M4 18h16',
@@ -74,14 +76,27 @@ export function IconButton({ icon, label, onClick, disabled, active, className, 
   );
 }
 
+// ---------- Error boundary ----------
+/** Shows the fallback instead of unmounting the whole app when one part fails to render (for example odd model output). */
+export class Boundary extends Component<{ fallback: ReactNode; resetKey?: unknown; children?: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidUpdate(prev: { resetKey?: unknown }) { if (this.state.failed && prev.resetKey !== this.props.resetKey) this.setState({ failed: false }); }
+  render() { return this.state.failed ? this.props.fallback : this.props.children; }
+}
+
 // ---------- Markdown, with a copy button on code blocks ----------
-function CodeBlock({ children }: { children?: ReactNode }) {
+function CodeBlock({ children, streaming }: { children?: ReactNode; streaming: boolean }) {
   const ref = useRef<HTMLPreElement>(null);
   const [copied, setCopied] = useState(false);
   const lang = (() => {
     const c = (children as { props?: { className?: string } } | undefined)?.props?.className;
     return c?.match(/language-(\S+)/)?.[1];
   })();
+  if (lang === 'insights') {
+    const raw = String((children as { props?: { children?: unknown } } | undefined)?.props?.children ?? '');
+    return <Boundary fallback={<pre className="insights">{raw}</pre>}><InsightBlock raw={raw} streaming={streaming} /></Boundary>;
+  }
   return (
     <div className="codeblock">
       <div className="codeblock-head">
@@ -97,17 +112,21 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 }
 
 export function Markdown({ text }: { text: string }) {
+  // An odd number of fences means the last code block is still streaming in.
+  const streaming = (text.match(/^\s*```/gm)?.length ?? 0) % 2 === 1;
   return (
     <div className="md">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" />,
-          pre: ({ node: _n, children }) => <CodeBlock>{children}</CodeBlock>,
-        }}
-      >
-        {text}
-      </ReactMarkdown>
+      <Boundary resetKey={text} fallback={<pre>{text}</pre>}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={{
+            a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" />,
+            pre: ({ node: _n, children }) => <CodeBlock streaming={streaming}>{children}</CodeBlock>,
+          }}
+        >
+          {text}
+        </ReactMarkdown>
+      </Boundary>
     </div>
   );
 }

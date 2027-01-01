@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import type { PermissionMode, Session, Workspace } from '../../../shared/types';
 import { api, plural, shortModel } from '../api';
-import { Icon, Modal, type IconName } from './ui';
+import { Icon, Modal } from './ui';
+import { lookFor } from '../kitLook';
 
 const LAST_FOLDER = 'invoke.lastFolder';
 const recall = () => { try { return localStorage.getItem(LAST_FOLDER) ?? ''; } catch { return ''; } };
 
-const KIT_ICON: Record<string, IconName> = { coding: 'terminal', marketing: 'sparkles', research: 'book', data: 'activity', design: 'layers' };
 
 export function NewSessionDialog({ workspace: ws, models, onClose, onCreated }: {
   workspace: Workspace; models: string[]; onClose: () => void; onCreated: (id: string) => void;
@@ -23,6 +23,7 @@ export function NewSessionDialog({ workspace: ws, models, onClose, onCreated }: 
   const [orchestrator, setOrchestrator] = useState(false);
   const [loadProjectSettings, setLoadProjectSettings] = useState(false);
   const [advanced, setAdvanced] = useState(false);
+  const [planReview, setPlanReview] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -51,6 +52,7 @@ export function NewSessionDialog({ workspace: ws, models, onClose, onCreated }: 
       const s = await api<Session>('POST', '/api/sessions', {
         name, folder, kitId, model, packIds, connectorIds, createFolder,
         permissionMode, orchestrator, loadProjectSettings, budgetUsd: budget ? Number(budget) : undefined,
+        planReviewerIds: planReview ? undefined : [],
       });
       try { localStorage.setItem(LAST_FOLDER, folder); } catch { /* storage unavailable */ }
       onCreated(s.id);
@@ -78,8 +80,8 @@ export function NewSessionDialog({ workspace: ws, models, onClose, onCreated }: 
           <b>Blank</b><span className="kit-desc">Plain chat with workspace rules only</span>
         </button>
         {ws.kits.map(k => (
-          <button key={k.id} className={`kit-card ${kitId === k.id ? 'on' : ''}`} onClick={() => pickKit(k.id)}>
-            <span className="kit-ic"><Icon name={KIT_ICON[k.id] ?? 'layers'} /></span>
+          <button key={k.id} data-kit={k.id} className={`kit-card ${kitId === k.id ? 'on' : ''}`} onClick={() => pickKit(k.id)}>
+            <span className="kit-ic"><Icon name={lookFor(k.id).icon} /></span>
             <b>{k.name}</b><span className="kit-desc">{k.description}</span>
             <span className="kit-counts">{plural(k.skillIds.length, 'skill')} · {plural(k.agentIds.length, 'agent')} · {plural(k.hookIds.length, 'hook')}</span>
           </button>
@@ -95,7 +97,7 @@ export function NewSessionDialog({ workspace: ws, models, onClose, onCreated }: 
       {createFolder && <label className="check"><input type="checkbox" checked={createFolder} onChange={e => setCreateFolder(e.target.checked)} /> Create this folder</label>}
 
       <div className="grid2">
-        <label>Name <span className="opt">optional</span><input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="Named from your first message" /></label>
+        <label><span>Name <span className="opt">optional</span></span><input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="Named from your first message" /></label>
         <label>Model
           <select value={model} onChange={e => setModel(e.target.value)}>
             {models.map(m => <option key={m} value={m}>{shortModel(m)}</option>)}
@@ -116,10 +118,11 @@ export function NewSessionDialog({ workspace: ws, models, onClose, onCreated }: 
               <option value="plan">Plan first (read-only until you approve)</option>
             </select>
           </label>
-          <label>Budget in USD <span className="opt">optional</span><input type="number" min="0" step="0.5" value={budget} onChange={e => setBudget(e.target.value)} placeholder="No cap" /></label>
+          <label><span>Budget in USD <span className="opt">optional</span></span><input type="number" min="0" step="0.5" value={budget} onChange={e => setBudget(e.target.value)} placeholder="No cap" /></label>
         </div>
         <div className="chips">
           <label className="check"><input type="checkbox" checked={loadProjectSettings} onChange={e => setLoadProjectSettings(e.target.checked)} /> Load the folder's CLAUDE.md</label>
+          {(kit?.planReviewerIds?.length ?? 0) > 0 && <label className="check"><input type="checkbox" checked={planReview} onChange={e => setPlanReview(e.target.checked)} /> Review plans with {plural(kit!.planReviewerIds!.length, 'reviewer agent')} (costs extra)</label>}
           <label className="check"><input type="checkbox" checked={orchestrator} onChange={e => setOrchestrator(e.target.checked)} /> Orchestrator (can run other sessions)</label>
         </div>
         {ws.packs.length > 0 && <>

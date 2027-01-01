@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { query, type AgentDefinition, type McpServerConfig, type HookCallback, type HookCallbackMatcher, type HookEvent as SdkHookEvent } from '@anthropic-ai/claude-agent-sdk';
 import type { HookSet } from './hooks.js';
+import { isInside } from './guards.js';
+import { claudeEnv } from './secrets.js';
 import type { Effort, PermissionMode, TokenUsage } from '../shared/types.js';
 
 export type EngineEvent =
-  | { type: 'init'; sdkSessionId: string; mcp: { name: string; status: string }[] }
+  | { type: 'init'; sdkSessionId: string; mcp: { name: string; status: string }[]; commands?: string[] }
   | { type: 'text_delta'; text: string }
   | { type: 'assistant_text'; text: string }
   | { type: 'tool_start'; toolUseId: string; name: string; input: unknown }
@@ -47,7 +49,30 @@ export interface Engine {
   summarize(text: string, model: string): Promise<string>;
   /** A short title for a session, from its first message. */
   title(text: string): Promise<string>;
+  /** A one-off, read-only review run in the folder. Returns the reviewer's final reply. */
+  review(r: ReviewInput): Promise<ReviewOutput>;
 }
+
+export interface ReviewInput {
+  folder: string;
+  model: string;
+  system: string;
+  prompt: string;
+  effort?: Effort;
+  maxBudgetUsd?: number;
+  abort?: AbortController;
+}
+
+export interface ReviewOutput { text: string; costUsd: number; tokens: TokenUsage }
+
+/** Reviewers may only read inside the folder they review. */
+function reviewPathOutside(folder: string, input: unknown): string | undefined {
+  const o = (input ?? {}) as Record<string, unknown>;
+  const paths = [o.file_path, o.path, typeof o.pattern === 'string' && path.isAbsolute(o.pattern) ? o.pattern : undefined];
+  return paths.find((p): p is string => typeof p === 'string' && !!p && !isInside(folder, p));
+}
+
+const REVIEW_TOOLS = ['Read', 'Glob', 'Grep'];
 
 /** First few words of a message, used until (or instead of) a generated title. */
 export function quickTitle(text: string) {
@@ -120,6 +145,7 @@ export class ClaudeEngine implements Engine {
     const q = query({
       prompt: t.prompt,
       options: {
+        env: claudeEnv(),
         cwd: t.folder,
         model: t.model,
         resume: t.sdkSessionId,
@@ -164,7 +190,7 @@ export class ClaudeEngine implements Engine {
       if (u) t.emit({ type: 'context', used: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0) });
       switch (msg.type) {
         case 'system':
-          if (msg.subtype === 'init') t.emit({ type: 'init', sdkSessionId: msg.session_id, mcp: msg.mcp_servers ?? [] });
+          if (msg.subtype === 'init') t.emit({ type: 'init', sdkSessionId: msg.session_id, mcp: msg.mcp_servers ?? [], commands: Array.isArray(msg.slash_commands) ? msg.slash_commands : undefined });
           break;
         case 'stream_event': {
           const ev = msg.event;
@@ -207,7 +233,7 @@ export class ClaudeEngine implements Engine {
   async summarize(text: string, model: string): Promise<string> {
     const q = query({
       prompt: `Summarise this work session so another assistant can pick it up. Keep decisions, facts, file paths, open questions and next steps. Under 300 words.\n\n<session>\n${text}\n</session>`,
-      options: { model, maxTurns: 1, tools: [], settingSources: [], persistSession: false },
+      options: { env: claudeEnv(), model, maxTurns: 1, tools: [], settingSources: [], persistSession: false },
     });
     let out = '';
     for await (const m of q) {
@@ -220,7 +246,7 @@ export class ClaudeEngine implements Engine {
   async title(text: string): Promise<string> {
     const q = query({
       prompt: `Write a title of 2 to 6 words for a chat that starts with the message below. Reply with the title only: no quotes, no trailing punctuation.\n\n<message>\n${text.slice(0, 4000)}\n</message>`,
-      options: { model: 'claude-haiku-5-5', maxTurns: 1, tools: [], settingSources: [], persistSession: false },
+      options: { env: claudeEnv(), model: 'claude-haiku-5-5', maxTurns: 1, tools: [], settingSources: [], persistSession: false },
     });
     let out = '';
     for await (const m of q) {
@@ -228,6 +254,46 @@ export class ClaudeEngine implements Engine {
       if (msg.type === 'result' && typeof msg.result === 'string') out = msg.result;
     }
     return out.trim().replace(/^["'*#\s]+|["'.*\s]+$/g, '').slice(0, 60) || quickTitle(text);
+  }
+
+  async review(r: ReviewInput): Promise<ReviewOutput> {
+    const decide = (name: string, input: unknown) => {
+      if (!REVIEW_TOOLS.includes(name)) return `Reviewers can only use ${REVIEW_TOOLS.join(', ')}.`;
+      const outside = reviewPathOutside(r.folder, input);
+      return outside ? `Reviewers can only read inside the working folder (${outside}).` : undefined;
+    };
+    const preToolUse: HookCallback = async (input) => {
+      if (input.hook_event_name !== 'PreToolUse') return {};
+      const deny = decide(input.tool_name, input.tool_input);
+      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: deny ? 'deny' : 'allow', permissionDecisionReason: deny ?? 'Read inside the working folder' } };
+    };
+    const q = query({
+      prompt: r.prompt,
+      options: {
+        env: claudeEnv(),
+        cwd: r.folder, model: r.model, effort: r.effort, maxTurns: 20, maxBudgetUsd: r.maxBudgetUsd, abortController: r.abort,
+        systemPrompt: r.system, tools: REVIEW_TOOLS,
+        settingSources: [], persistSession: false,
+        hooks: { PreToolUse: [{ hooks: [preToolUse] }] },
+        canUseTool: async (name, input) => {
+          const deny = decide(name, input);
+          return deny ? { behavior: 'deny', message: deny } : { behavior: 'allow', updatedInput: input };
+        },
+      },
+    });
+    const tokens: TokenUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const counted = new Set<string>();
+    for await (const m of q) {
+      const msg = m as Record<string, any>;
+      const u = msg.type === 'assistant' ? msg.message?.usage : undefined;
+      if (u && msg.message.id && !counted.has(msg.message.id)) {
+        counted.add(msg.message.id);
+        tokens.input += u.input_tokens ?? 0; tokens.output += u.output_tokens ?? 0;
+        tokens.cacheRead += u.cache_read_input_tokens ?? 0; tokens.cacheWrite += u.cache_creation_input_tokens ?? 0;
+      }
+      if (msg.type === 'result') return { text: typeof msg.result === 'string' ? msg.result : resultError(msg), costUsd: msg.total_cost_usd ?? 0, tokens };
+    }
+    return { text: '', costUsd: 0, tokens };
   }
 }
 
@@ -313,5 +379,9 @@ export class MockEngine implements Engine {
 
   async title(text: string) {
     return quickTitle(text);
+  }
+
+  async review() {
+    return { text: 'Looks fine for a mock run.\nVERDICT: PASS', costUsd: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   }
 }

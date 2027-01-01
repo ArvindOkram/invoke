@@ -3,7 +3,8 @@ import path from 'node:path';
 import { z } from 'zod';
 import { createSdkMcpServer, tool, type McpServerConfig, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentDefinition } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentDef, Approval, ChatItem, Effort, GuardRule, Kit, PermissionMode, ServerEvent, Session, SessionMeta, SessionStatus, SkillDef, Todo, TokenUsage, Workspace } from '../shared/types.js';
+import { MODELS, REVIEW_MODEL } from '../shared/types.js';
+import type { AgentDef, Approval, ChatItem, Effort, GuardRule, Kit, PermissionMode, PlanReview, ServerEvent, Session, SessionMeta, SessionStatus, SkillDef, Todo, TokenUsage, Workspace } from '../shared/types.js';
 import { describeTool, evaluate, filePathsOf, isInside, WRITE_TOOLS } from './guards.js';
 import { quickTitle, type Engine, type EngineEvent } from './engine.js';
 import { HOME, id, save } from './store.js';
@@ -13,6 +14,8 @@ import { dropCheckpoints, rewind, snapshot } from './checkpoints.js';
 import { HookSet } from './hooks.js';
 import { dropSkillPlugin, qualifiedSkill, skillName, writeSkillPlugin } from './kitfiles.js';
 import { searchKnowledge } from './knowledge.js';
+import { renderPreview } from './preview.js';
+import { CMD_RE, expandCommand, listCommands, RESERVED } from './commands.js';
 
 export class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 
@@ -40,6 +43,8 @@ export interface Limits {
 export interface CreateInput extends Limits {
   name?: string; folder: string; model?: string; kitId?: string; templateId?: string; instructions?: string;
   packIds?: string[]; connectorIds?: string[]; skillIds?: string[]; agentIds?: string[]; hookIds?: string[]; createFolder?: boolean;
+  /** Overrides the kit's plan reviewers; an empty list turns plan review off. */
+  planReviewerIds?: string[];
 }
 
 export type UpdateInput = Limits & Partial<Pick<Session, 'name' | 'model' | 'instructions' | 'guards' | 'packIds' | 'connectorIds' | 'skillIds' | 'agentIds' | 'hookIds' | 'archived'>>;
@@ -132,6 +137,7 @@ export class SessionManager {
       status: 'idle', todos: [], messages: [], approvals: [], sessionAllow: [], contextInbox: [],
       connectorStatus: {}, costUsd: 0, tokens: zeroTokens(), turns: 0, createdAt: now, updatedAt: now,
       permissionMode: kit?.permissionMode ?? 'default', queue: [],
+      planReviewerIds: input.planReviewerIds ?? kit?.planReviewerIds ?? [], reviewModel: kit?.reviewModel,
     };
     applyLimits(s, input);
     this.sessions.unshift(s);
@@ -181,7 +187,7 @@ export class SessionManager {
     if (ws.defaultModel) this.workspace.defaultModel = ws.defaultModel;
     if (ws.guards) this.workspace.guards = sanitizeGuards(ws.guards);
     if (ws.packs) this.workspace.packs = ws.packs.map(p => ({ id: p.id || id(), name: p.name || 'Untitled pack', notes: p.notes || '', files: (p.files || []).filter(Boolean) }));
-    if (ws.connectors) this.workspace.connectors = ws.connectors.map(c => ({ ...c, id: c.id || id(), name: (c.name || 'server').replace(/[^\w-]/g, '_') }));
+    if (ws.connectors) this.workspace.connectors = cleanConnectors(ws.connectors);
     if (ws.templates) this.workspace.templates = ws.templates;
     // Remember built-ins the user removed so upgrades do not bring them back.
     const dismissed = new Set(this.workspace.dismissed ?? []);
@@ -334,6 +340,7 @@ export class SessionManager {
         instructions: src.instructions, packIds: src.packIds, connectorIds: src.connectorIds,
         permissionMode: mode, effort: src.effort, maxTurns: src.maxTurns, budgetUsd: src.budgetUsd, loadProjectSettings: src.loadProjectSettings,
         kitId: src.kitId, skillIds: src.skillIds ?? [], agentIds: src.agentIds ?? [], hookIds: src.hookIds ?? [],
+        planReviewerIds: [], // comparing answers; reviewing every copy's plan would multiply the cost
       });
       s.guards = structuredClone(src.guards);
       void this.send(s.id, item.text).catch(() => {});
@@ -353,6 +360,15 @@ export class SessionManager {
   async send(sessionId: string, rawText: string): Promise<{ queued: boolean }> {
     const s = this.get(sessionId);
     if (!rawText.trim()) throw new HttpError(400, 'Message is empty');
+    // Commands Invoke answers itself run at once, even mid-turn, and never reach the model.
+    const cmd = rawText.trim().match(CMD_RE);
+    const reply = cmd ? this.localCommand(s, cmd[1], (cmd[2] ?? '').trim()) : undefined;
+    if (reply !== undefined) {
+      this.pushItem(s, { role: 'user', text: rawText.trim() });
+      this.pushItem(s, { role: 'system', text: reply, commandOutput: true });
+      this.touch(s);
+      return { queued: false };
+    }
     if (this.running.has(s.id)) {
       (s.queue ??= []).push({ id: id(), text: rawText.trim(), ts: Date.now() });
       this.touch(s);
@@ -360,6 +376,86 @@ export class SessionManager {
     }
     this.start(s, rawText);
     return { queued: false };
+  }
+
+  private skillsFor(s: Session) { return this.workspace.skills.filter(k => s.skillIds?.includes(k.id)); }
+
+  /** The "/" commands this session's composer can offer. */
+  commands(sessionId: string) {
+    const s = this.get(sessionId);
+    return listCommands(s.folder, this.skillsFor(s), s.sdkCommands);
+  }
+
+  /** Answers a built-in "/" command, or returns undefined when the message should go to the model. */
+  private localCommand(s: Session, name: string, arg: string): string | undefined {
+    const list = (items: { name: string; description?: string }[], none: string) =>
+      items.length ? items.map(i => `- **${i.name}**${i.description ? `: ${i.description}` : ''}`).join('\n') : none;
+    const on = <T extends { id: string }>(all: T[], ids?: string[]) => all.filter(x => ids?.includes(x.id));
+    switch (name) {
+      case 'help': {
+        const cmds = this.commands(s.id);
+        const group = (title: string, src: string[]) => {
+          const g = cmds.filter(c => src.includes(c.source));
+          return g.length ? `**${title}**\n${g.map(c => `- \`/${c.name}${c.hint ? ` ${c.hint}` : ''}\`${c.description ? `: ${c.description}` : ''}`).join('\n')}` : '';
+        };
+        return [group('Invoke', ['builtin']) + '\n- `/compact`: Summarise the conversation to free up the context window\n- `/link-chat <link>`: Pull another session\'s context into this message',
+          group('Command files', ['project', 'user']), group('Skills', ['skill']), group('From the runtime and connectors', ['sdk'])].filter(Boolean).join('\n\n');
+      }
+      case 'mcp': {
+        const all = this.workspace.connectors;
+        if (!all.length) return 'No connectors (MCP servers) are set up. Add one with the + button next to Connectors in the Setup panel.';
+        const row = (c: typeof all[number]) => {
+          const where = c.config.type === 'stdio' ? `${c.config.command} ${(c.config.args ?? []).join(' ')}`.trim() : c.config.url;
+          const state = s.connectorIds.includes(c.id) ? (s.connectorStatus[c.name] ?? 'on, connects with the next message') : 'off for this session';
+          return `- **${c.name}** (${c.config.type}): ${state}\n  \`${where}\``;
+        };
+        return `${all.map(row).join('\n')}\n\nTurn connectors on or off under Connectors in the Setup panel. Their tools appear to Claude as \`mcp__<name>__<tool>\`.`;
+      }
+      case 'model': {
+        if (!arg) return `Model: **${s.model}**. Choose from: ${MODELS.join(', ')}.`;
+        const pick = MODELS.find(m => m === arg) ?? MODELS.find(m => m.includes(arg.toLowerCase()));
+        if (!pick) return `No model matches "${arg}". Choose from: ${MODELS.join(', ')}.`;
+        s.model = pick;
+        return `Model set to **${pick}**. It applies from the next message.`;
+      }
+      case 'plan':
+      case 'mode': {
+        const want = name === 'plan' ? 'plan' : arg;
+        if (!want) return `Mode: **${s.permissionMode ?? 'default'}**. Choose from: ${MODES.join(', ')}.`;
+        const pick = MODES.find(m => m.toLowerCase() === want.toLowerCase());
+        if (!pick) return `No mode called "${want}". Choose from: ${MODES.join(', ')}.`;
+        s.permissionMode = pick;
+        return `Mode set to **${pick}**.`;
+      }
+      case 'effort': {
+        if (!arg) return `Effort: **${s.effort ?? 'auto'}**. Choose from: ${EFFORTS.join(', ')}, auto.`;
+        if (arg !== 'auto' && !EFFORTS.includes(arg as Effort)) return `No effort level called "${arg}". Choose from: ${EFFORTS.join(', ')}, auto.`;
+        s.effort = arg === 'auto' ? undefined : arg as Effort;
+        return `Effort set to **${arg}**. It applies from the next message.`;
+      }
+      case 'cost': {
+        const t = s.tokens ?? zeroTokens();
+        return `Cost so far: **$${s.costUsd.toFixed(4)}**${s.budgetUsd !== undefined ? ` of a $${s.budgetUsd.toFixed(2)} budget` : ''}.\nTokens: ${t.input} input, ${t.output} output, ${t.cacheRead} read from cache, ${t.cacheWrite} written to cache.`;
+      }
+      case 'context':
+        return s.context ? `Context: **${s.context.used.toLocaleString('en-US')}** of ${s.context.max.toLocaleString('en-US')} tokens (${Math.round(s.context.used / s.context.max * 100)}%). Use \`/compact\` to free space.` : 'No context yet: send a message first.';
+      case 'status':
+        return [`Folder: \`${s.folder}\``, `Model: ${s.model}`, `Mode: ${s.permissionMode ?? 'default'}`, `Effort: ${s.effort ?? 'auto'}`,
+          `Budget: ${s.budgetUsd !== undefined ? `$${s.budgetUsd.toFixed(2)}` : 'none'}`, `Kit: ${this.workspace.kits.find(k => k.id === s.kitId)?.name ?? 'none'}`,
+          `Plan reviewers: ${s.planReviewerIds?.length ?? 0}`].map(l => `- ${l}`).join('\n');
+      case 'skills': return list(this.skillsFor(s), 'This session has no skills. Turn some on in the Setup panel.');
+      case 'agents': return list(on(this.workspace.agents, s.agentIds), 'This session has no agents. Turn some on in the Setup panel.');
+      case 'hooks': return list(on(this.workspace.hooks, s.hookIds).map(h => ({ name: h.name, description: `on ${h.event}` })), 'This session has no hooks. Turn some on in the Setup panel.');
+      case 'clear':
+        if (this.running.has(s.id)) return 'Stop the session first, then run /clear.';
+        s.sdkSessionId = undefined; s.forkNext = false; s.lastSdkCost = undefined; s.context = undefined;
+        s.todos = []; s.planCycle = undefined; s.queue = []; s.status = 'idle'; s.currentStep = undefined; s.error = undefined;
+        return 'Conversation cleared. Claude starts fresh from your next message; the messages above stay here for you only.';
+    }
+    if (RESERVED.has(name) || expandCommand(`/${name}`, s.folder, this.skillsFor(s))) return undefined;
+    // The runtime lists its own commands once a turn has started; until then, let it decide.
+    if (!s.sdkCommands || s.sdkCommands.includes(name)) return undefined;
+    return `There is no command called \`/${name}\`. Type \`/help\` to see what you can use.`;
   }
 
   private overBudget(s: Session) { return s.budgetUsd !== undefined && s.costUsd >= s.budgetUsd; }
@@ -390,7 +486,9 @@ export class SessionManager {
       return `<shared_context from="${from?.name ?? c.sourceSessionId}">\n${c.text}\n</shared_context>`;
     });
     s.contextInbox = [];
-    const prompt = [...inbox, ...linkedBlocks, userText || 'Use the linked context above.'].join('\n\n');
+    // "/name args" for a command file or a skill is expanded here, so it works whatever the model or settings.
+    const command = expandCommand(userText, s.folder, this.skillsFor(s));
+    const prompt = [...inbox, ...linkedBlocks, command?.prompt ?? (userText || 'Use the linked context above.')].join('\n\n');
     void this.runTurn(s, prompt, turn);
   }
 
@@ -433,9 +531,9 @@ export class SessionManager {
     if (!a || !resolve || !r) throw new HttpError(404, 'This approval is no longer waiting');
     r.approvals.delete(approvalId);
     s.approvals = s.approvals.filter(x => x.id !== approvalId);
-    if (decision === 'allow_session' && !s.sessionAllow.includes(a.toolName) && a.toolName !== 'ExitPlanMode') s.sessionAllow.push(a.toolName);
+    if (decision === 'allow_session' && !a.specific && !s.sessionAllow.includes(a.toolName) && a.toolName !== 'ExitPlanMode') s.sessionAllow.push(a.toolName);
     // Approving a plan ends plan mode, so the session may now make the changes.
-    if (a.toolName === 'ExitPlanMode' && decision !== 'deny') s.permissionMode = 'default';
+    if (a.toolName === 'ExitPlanMode' && decision !== 'deny') { s.permissionMode = 'default'; s.planCycle = undefined; }
     if (s.approvals.length === 0) s.status = 'running';
     this.touch(s);
     audit({ sessionId: s.id, session: s.name, event: 'approval', tool: a.toolName, summary: a.summary, decision, reason: note });
@@ -447,6 +545,7 @@ export class SessionManager {
   private systemAppend(s: Session): string {
     const parts: string[] = [];
     parts.push(`You are running inside Invoke, a workspace where the user runs several sessions side by side. This session is "${s.name}". Its working folder is ${s.folder}.`);
+    parts.push(WORKING_STYLE);
     if (this.workspace.rules.trim()) parts.push(`<workspace_rules>\n${this.workspace.rules.trim()}\n</workspace_rules>`);
     if (s.instructions.trim()) parts.push(`<session_instructions>\n${s.instructions.trim()}\n</session_instructions>`);
     for (const p of this.workspace.packs.filter(p => s.packIds.includes(p.id))) {
@@ -486,6 +585,14 @@ export class SessionManager {
         return text(this.transcript(other, args.last ?? 40, 30000));
       }),
     ];
+    tools.push(tool('preview_design', 'Look at an HTML page or SVG you made in the working folder, rendered in a real browser. Pages come back as screenshots at each width (default 375 and 1440); an SVG comes back on light and dark backgrounds and at 64, 32 and 16px. Use it to check your own visual work and fix what you see.',
+      { path: z.string().describe('File path inside the working folder, e.g. site/index.html or brand/logo/primary.svg'), widths: z.array(z.number().int().min(320).max(1920)).max(4).optional() },
+      async args => {
+        try {
+          const shots = await renderPreview(s.folder, args.path, args.widths?.length ? args.widths : [375, 1440]);
+          return { content: shots.flatMap(x => [{ type: 'text' as const, text: `${args.path}: ${x.label}` }, { type: 'image' as const, data: x.png, mimeType: 'image/png' }]) };
+        } catch (e) { return text(e instanceof Error ? e.message : String(e), true); }
+      }));
     const packs = this.workspace.packs.filter(p => s.packIds.includes(p.id) && p.files.length);
     if (packs.length) {
       tools.push(tool('search_knowledge', `Search this session's knowledge (${packs.map(p => p.name).join(', ')}) by keywords. Returns matching files and lines.`,
@@ -576,7 +683,32 @@ export class SessionManager {
         if (liveMode === 'plan') d = { action: 'block', reason: 'Plan mode is on: present your plan with ExitPlanMode before changing files.' };
         else if (liveMode === 'acceptEdits' && d.action === 'ask') d = { action: 'allow', reason: 'Accept edits mode' };
       }
-      if (toolName === 'ExitPlanMode') d = { action: 'ask', reason: 'Approve the plan to let the session make changes' };
+      let planInfo: Pick<Approval, 'planPath' | 'reviews' | 'planRevised'> = {};
+      if (toolName === 'ExitPlanMode') {
+        d = { action: 'ask', reason: 'Approve the plan to let the session make changes' };
+        const plan = String((input as { plan?: unknown })?.plan ?? '');
+        const cycle = s.planCycle ??= { path: planFile(s.folder, plan, s.name) };
+        try {
+          fs.mkdirSync(path.dirname(path.join(s.folder, cycle.path)), { recursive: true });
+          fs.writeFileSync(path.join(s.folder, cycle.path), plan);
+        } catch (e) { console.warn('[invoke] could not save plan:', e); }
+        // Reviewers see the first version of each plan; Claude answers their concerns once before the user decides.
+        if (!cycle.reviews && s.planReviewerIds?.length && !this.overBudget(s)) {
+          const reviews = await this.reviewPlan(s, plan, turn.text, r.abort);
+          // Stopped mid-review: the turn is ending, so post no card and let the next plan be reviewed afresh.
+          if (r.abort.signal.aborted) return { allow: false, message: 'Session stopped by the user' };
+          cycle.reviews = reviews;
+          const concerns = reviews.filter(v => v.verdict === 'concerns');
+          if (concerns.length) {
+            cycle.revised = true;
+            audit({ sessionId: s.id, session: s.name, event: 'plan_review', summary: `${concerns.length} of ${cycle.reviews.length} reviewers raised concerns` });
+            s.currentStep = 'Revising the plan after review';
+            this.touch(s);
+            return { allow: false, message: `Plan review: Invoke's reviewers raised concerns. Revise the plan to address each one, or explain in a "Review notes" section why you are keeping a point as it is. Then call ExitPlanMode again with the full revised plan.\n\n${concerns.map(c => `<review by="${c.reviewer}">\n${c.notes}\n</review>`).join('\n\n')}` };
+          }
+        }
+        planInfo = { planPath: cycle.path, reviews: cycle.reviews, planRevised: cycle.revised };
+      }
       const allow = () => {
         if (WRITE_TOOLS.has(toolName)) {
           for (const p of filePathsOf(input)) {
@@ -596,7 +728,7 @@ export class SessionManager {
         return { allow: false, message: `Blocked by Invoke guard. ${d.reason}` };
       }
       audit({ sessionId: s.id, session: s.name, event: 'tool_asked', tool: toolName, summary, reason: d.reason });
-      const a: Approval = { id: id(), toolName, summary, reason: d.reason, input, createdAt: Date.now() };
+      const a: Approval = { id: id(), toolName, summary, reason: d.reason, input, createdAt: Date.now(), specific: d.specific, ...planInfo };
       s.approvals.push(a);
       s.status = 'needs_you';
       this.touch(s);
@@ -609,6 +741,7 @@ export class SessionManager {
       switch (ev.type) {
         case 'init':
           s.sdkSessionId = ev.sdkSessionId;
+          if (ev.commands) s.sdkCommands = ev.commands;
           s.forkNext = false;
           s.connectorStatus = Object.fromEntries(ev.mcp.filter(m => m.name !== 'invoke').map(m => [m.name, m.status]));
           this.touch(s);
@@ -640,7 +773,7 @@ export class SessionManager {
           item.tool.status = blocked ? 'blocked' : ev.isError ? 'error' : 'done';
           item.tool.resultPreview = ev.output.slice(0, 2000);
           const fp = (ev.isError ? undefined : (item.tool.input as { file_path?: string })?.file_path);
-          if (fp && /\.(md|markdown|mdx)$/i.test(fp) && ['Write', 'Edit', 'MultiEdit'].includes(item.tool.name) && isInside(s.folder, fp)) {
+          if (fp && /\.(md|markdown|mdx|svg|html?)$/i.test(fp) && ['Write', 'Edit', 'MultiEdit'].includes(item.tool.name) && isInside(s.folder, fp)) {
             item.tool.docPath = path.relative(s.folder, path.resolve(s.folder, fp));
           }
           this.updateItem(s, item);
@@ -707,6 +840,34 @@ export class SessionManager {
     }
   }
 
+  /** Runs the session's plan reviewers in parallel, read-only, and adds their cost to the session. */
+  private async reviewPlan(s: Session, plan: string, request: string, abort: AbortController): Promise<PlanReview[]> {
+    const reviewers = (s.planReviewerIds ?? []).map(x => this.workspace.agents.find(a => a.id === x)).filter((a): a is AgentDef => !!a);
+    // The message that led to this plan, plus the session's opening message when that is a different one.
+    const first = s.messages.find(m => m.role === 'user')?.text ?? '';
+    const goal = [first !== request ? first.slice(0, 2000) : '', request.slice(0, 4000)].filter(Boolean).join('\n\n');
+    const budget = s.budgetUsd !== undefined && reviewers.length ? Math.max(0.01, (s.budgetUsd - s.costUsd) / reviewers.length) : undefined;
+    s.currentStep = `Reviewing the plan (${reviewers.map(a => a.name).join(', ')})`;
+    this.touch(s);
+    const reviews = await Promise.all(reviewers.map(async (a): Promise<PlanReview> => {
+      try {
+        const out = await this.engine.review({
+          folder: s.folder, model: a.model || s.reviewModel || REVIEW_MODEL, effort: 'high', maxBudgetUsd: budget, abort, system: a.prompt,
+          prompt: `<goal>\n${goal}\n</goal>\n\n<plan>\n${plan}\n</plan>\n\nReview this plan. The repository is the current folder.`,
+        });
+        s.costUsd += out.costUsd;
+        const t = s.tokens ??= zeroTokens();
+        t.input += out.tokens.input; t.output += out.tokens.output; t.cacheRead += out.tokens.cacheRead; t.cacheWrite += out.tokens.cacheWrite;
+        const m = out.text.match(/VERDICT:\s*(PASS|CONCERNS)/i);
+        return { reviewer: a.name, verdict: m ? (m[1].toLowerCase() as PlanReview['verdict']) : 'error', notes: out.text.replace(/\n?\s*VERDICT:[^\n]*\s*$/i, '').trim() };
+      } catch (e) {
+        return { reviewer: a.name, verdict: 'error', notes: e instanceof Error ? e.message : String(e) };
+      }
+    }));
+    audit({ sessionId: s.id, session: s.name, event: 'plan_review', summary: reviews.map(v => `${v.reviewer}: ${v.verdict}`).join(', ') });
+    return reviews;
+  }
+
   /** Mirrors the model's to-do tool calls into the session checklist. Returns true if the call was a checklist call. */
   private applyChecklist(s: Session, name: string, input: unknown): boolean {
     const o = (input ?? {}) as Record<string, any>;
@@ -736,6 +897,51 @@ function applyLimits(s: Session, l: Limits) {
 
 function normStatus(v: unknown): Todo['status'] {
   return v === 'completed' || v === 'in_progress' ? v : 'pending';
+}
+
+/**
+ * House rules for every session, whatever the kit. They come from evaluating each kit: these were the habits
+ * that separated trustworthy work from plausible-looking work.
+ */
+const WORKING_STYLE = `<working_style>
+- Lead with the answer or result, then the detail. Keep it plain and short.
+- If you had to assume something that matters, say so near the top.
+- Use only facts from the user, their files and sources you can cite. Mark a missing fact as [NEEDS SOURCE] and a choice only the user can make as [NEEDS DECISION]. Never invent numbers, quotes, reviews or personal stories for real people.
+- Save anything the user will keep (code, reports, drafts, designs) as files in the working folder and name them.
+- Before you say you are done, check your work in the way that fits it: run the tests, recompute key numbers, preview what you designed (preview_design), or re-read against the request. End with one line starting "Checked:" saying what you checked and anything you could not check.
+</working_style>`;
+
+/** A new file under .claude/plans/ named from the plan's first heading, never overwriting an older plan. */
+function planFile(folder: string, plan: string, fallback: string) {
+  const title = plan.match(/^#+\s+(.+)$/m)?.[1] ?? fallback;
+  const base = `.claude/plans/${new Date().toISOString().slice(0, 10)}-${slug(title).slice(0, 40) || 'plan'}`;
+  let p = `${base}.md`;
+  for (let n = 2; fs.existsSync(path.join(folder, p)); n++) p = `${base}-${n}.md`;
+  return p;
+}
+
+/** Only the command or URL is required: a pasted command line is split into command and arguments, and a blank name is taken from it. */
+function cleanConnectors(list: Workspace['connectors']): Workspace['connectors'] {
+  const names = new Set<string>(['invoke']);
+  const kept = list.filter(c => (c.config.type === 'stdio' ? c.config.command : c.config.url)?.trim());
+  return kept.map(c => {
+    let config = c.config;
+    if (config.type === 'stdio') {
+      const [command, ...pasted] = config.command.trim().split(/\s+/);
+      config = { ...config, command, args: [...pasted, ...(config.args ?? [])] };
+    } else config = { ...config, url: config.url.trim() };
+    let guess = '';
+    if (config.type === 'stdio') {
+      // The package or script is the last argument that is not a flag; fall back to the command itself.
+      const pkg = [...(config.args ?? [])].reverse().find(a => !a.startsWith('-') && !a.includes('=')) ?? config.command;
+      guess = path.basename(pkg).replace(/\.[a-z]+$/i, '').replace(/^(mcp-server-|server-|mcp-)|(-mcp-server|-mcp|-server)$/g, '');
+    } else { try { guess = new URL(config.url).hostname.replace(/^(mcp|www|api)\./, '').split('.')[0]; } catch { /* keep the fallback */ } }
+    const base = (c.name.trim() || guess || 'server').replace(/[^\w-]/g, '_');
+    let name = base;
+    for (let n = 2; names.has(name); n++) name = `${base}_${n}`;
+    names.add(name);
+    return { ...c, id: c.id || id(), name, config };
+  });
 }
 
 function slug(s: string) { return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }

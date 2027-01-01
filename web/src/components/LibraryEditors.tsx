@@ -14,7 +14,7 @@ function MasterDetail<T extends { id: string; name: string; builtin?: boolean }>
   return (
     <div className="md-split">
       <div className="md-list">
-        <button className="small-btn" onClick={props.onAdd}>{props.addLabel}</button>
+        <button className="small-btn add-wide" onClick={props.onAdd}>{props.addLabel}</button>
         {props.extra}
         {props.items.map(x => (
           <button key={x.id} className={`md-item ${props.selected === x.id ? 'on' : ''}`} onClick={() => props.onSelect(x.id)}>
@@ -152,7 +152,7 @@ export function SkillsTab({ ws, setWs }: { ws: Workspace; setWs: SetWs }) {
         {k ? <>
           <label>Name (lowercase-with-hyphens)<input value={k.name} onChange={e => set({ name: e.target.value })} /></label>
           <label>Description: what it does and when to use it<textarea rows={2} value={k.description} onChange={e => set({ description: e.target.value })} /></label>
-          <label>Instructions (Markdown)<textarea rows={12} className="mono" value={k.body} onChange={e => set({ body: e.target.value })} /></label>
+          <label>Instructions (Markdown)<textarea rows={12} className="mono" spellCheck={false} value={k.body} onChange={e => set({ body: e.target.value })} /></label>
           {!!k.files?.length && <p className="muted small">Helper files: {k.files.map(f => f.path).join(', ')}</p>}
           <div className="right-align"><Remove what="skill" onRemove={() => { setWs({ ...ws, skills: ws.skills.filter(x => x.id !== k.id) }); setSel(undefined); }} /></div>
         </> : <p className="muted">Pick a skill, or make a new one.</p>}
@@ -185,7 +185,7 @@ export function AgentsTab({ ws, setWs, models }: { ws: Workspace; setWs: SetWs; 
             </label>
           </div>
           <label>Description: when Claude should use it<textarea rows={2} value={a.description} onChange={e => set({ description: e.target.value })} /></label>
-          <label>Instructions<textarea rows={8} value={a.prompt} onChange={e => set({ prompt: e.target.value })} /></label>
+          <label>Instructions<textarea rows={8} spellCheck={false} value={a.prompt} onChange={e => set({ prompt: e.target.value })} /></label>
           <label>Tools it may use (one per line; empty = all the session's tools)<textarea rows={3} className="mono" value={(a.tools ?? []).join('\n')} onChange={e => set({ tools: lines(e.target.value) })} placeholder={'Read\nGlob\nGrep'} /></label>
           <div className="label">Skills preloaded into this agent (when they are on in the session)</div>
           <Checklist all={ws.skills} value={a.skillIds ?? []} onChange={skillIds => set({ skillIds })} empty="No skills in the library." />
@@ -229,7 +229,7 @@ export function HooksTab({ ws, setWs }: { ws: Workspace; setWs: SetWs }) {
             </label>
           </div>
           {tool && <label>Tools (comma-separated, * allowed)<input value={h.matcher ?? ''} onChange={e => set({ matcher: e.target.value })} placeholder="Write,Edit or * for all" /></label>}
-          <label>Command (bash)<textarea rows={4} className="mono" value={h.command} onChange={e => set({ command: e.target.value })} /></label>
+          <label>Command (bash)<textarea rows={4} className="mono code" spellCheck={false} value={h.command} onChange={e => set({ command: e.target.value })} /></label>
           <p className="muted small">Gets the event as JSON on stdin, and <code>$INVOKE_FILE</code>, <code>$INVOKE_TOOL</code>, <code>$INVOKE_EVENT</code>, <code>$INVOKE_FOLDER</code>. Exit 0 is success; output from a successful message or start hook is given to Claude as context. Exit 2 always stops the action.</p>
           <div className="grid2">
             <label>If it fails
